@@ -152,106 +152,140 @@ std::vector<KHTTPHeader::Range> KHTTPHeader::GetRanges(KStringView sContent, std
 	std::vector<Range> Ranges;
 
 	// are there ranges?
-	if (!sContent.empty() && iResourceSize)
+	if (sContent.empty() || !iResourceSize)
 	{
-		auto iResourceEnd = iResourceSize - 1;
+		return Ranges;
+	}
 
-		if (sContent.remove_prefix("bytes="))
+	// ranges that are not valid, or that the resource cannot satisfy
+	auto Refuse = [sContent, bThrow](KStringView sReason) -> std::vector<Range>
+	{
+		kDebug(1, "{}: {}", sReason, sContent);
+
+		if (bThrow)
 		{
-			for (const auto vRange : sContent.Split(","))
+			throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("{}: {}", sReason, sContent) };
+		}
+
+		// the caller ignores the header
+		return {};
+	};
+
+	auto iUnitEnd = sContent.find('=');
+
+	if (iUnitEnd == KStringView::npos)
+	{
+		return Refuse("bad ranges");
+	}
+
+	auto sUnit = sContent.substr(0, iUnitEnd);
+	sUnit.Trim();
+
+	if (sUnit.ToLowerASCII() != "bytes")
+	{
+		// a range unit that is not understood has to be ignored (RFC 9110 14.2)
+		kDebug(2, "unknown range unit: {}", sContent);
+		return Ranges;
+	}
+
+	auto iResourceEnd   = iResourceSize - 1;
+	bool bUnsatisfiable { false };
+
+	for (auto sRange : sContent.substr(iUnitEnd + 1).Split(","))
+	{
+		sRange.Trim();
+
+		if (sRange.empty())
+		{
+			// an empty list element is ignored (RFC 9110 5.6.1.2)
+			continue;
+		}
+
+		auto iDash = sRange.find('-');
+
+		if (iDash == KStringView::npos)
+		{
+			return Refuse("bad ranges");
+		}
+
+		auto sFirst = sRange.substr(0, iDash);
+		auto sLast  = sRange.substr(iDash + 1);
+
+		sFirst.Trim();
+		sLast.Trim();
+
+		uint64_t iStart { 0 };
+		uint64_t iEnd   { 0 };
+
+		// the positions are digits only (RFC 9110 14.1.2) - a value like "x" or "12abc"
+		// is no position, and must not be read as the number that it starts with
+		if (sFirst.empty())
+		{
+			// "bytes=-N": the last N bytes. Clamp the suffix length to the
+			// resource *size* (not size-1) and offset from it, so that N >= size
+			// returns the whole resource and N < size returns exactly N bytes
+			// (using size-1 here returned N+1 bytes, off by one).
+			if (!kFromDigits(iEnd, sLast))
 			{
-				auto rp = kSplitToPair(vRange, "-");
-
-				uint64_t iStart { 0 };
-				uint64_t iEnd   { 0 };
-
-				if (rp.first.empty())
-				{
-					if (!rp.second.empty())
-					{
-						// "bytes=-N": the last N bytes. Clamp the suffix length to the
-						// resource *size* (not size-1) and offset from it, so that N >= size
-						// returns the whole resource and N < size returns exactly N bytes
-						// (using size-1 here returned N+1 bytes, off by one).
-						iEnd   = std::min(iResourceSize, rp.second.UInt64());
-						iStart = iResourceSize - iEnd;
-						iEnd   = iResourceEnd;
-					}
-					else
-					{
-						if (bThrow)
-						{
-							throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("bad ranges: {}", sContent) };
-						}
-						return {{ 0, 0 }};
-					}
-				}
-				else if (rp.second.empty())
-				{
-					iStart = rp.first.UInt64();
-					iEnd   = iResourceEnd;
-				}
-				else
-				{
-					iStart = rp.first.UInt64();
-					iEnd   = std::min(iResourceEnd, rp.second.UInt64());
-				}
-
-				if (iStart <= iEnd)
-				{
-					// now check for overlaps - we don't allow them
-					for (auto& RG : Ranges)
-					{
-						if (RG.GetStart() <= iStart && RG.GetEnd() >= iStart)
-						{
-							kDebug(1, "have range overlap at start {}", iStart);
-
-							if (bThrow)
-							{
-								throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("overlapping ranges: {}", sContent) };
-							}
-
-							return {{ 0, 0 }};
-						}
-						else if (RG.GetStart() <= iEnd && RG.GetEnd() >= iEnd)
-						{
-							kDebug(1, "have range overlap at end {}", iEnd);
-
-							if (bThrow)
-							{
-								throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("overlapping ranges: {}", sContent) };
-							}
-
-							return {{ 0, 0 }};
-						}
-					}
-
-					Ranges.emplace_back(iStart, iEnd);
-				}
-				else
-				{
-					kDebug(1, "start > end: {} {}", iStart, iEnd);
-
-					if (bThrow)
-					{
-						throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("start > end: {}", sContent) };
-					}
-
-					return {{ 0, 0 }};
-				}
+				return Refuse("bad ranges");
 			}
+
+			iEnd   = std::min(iResourceSize, iEnd);
+			iStart = iResourceSize - iEnd;
+			iEnd   = iResourceEnd;
 		}
 		else
 		{
-			kDebug(1, "bad range request: {}", sContent);
-
-			if (bThrow)
+			if (!kFromDigits(iStart, sFirst))
 			{
-				throw KHTTPError { KHTTPError::H4xx_RANGE_NOT_SATISFIABLE , kFormat("bad ranges: {}", sContent) };
+				return Refuse("bad ranges");
 			}
 
-			return {{ 0, 0 }};
+			if (sLast.empty())
+			{
+				iEnd = iResourceEnd;
+			}
+			else
+			{
+				if (!kFromDigits(iEnd, sLast))
+				{
+					return Refuse("bad ranges");
+				}
+
+				if (iEnd < iStart)
+				{
+					return Refuse("start > end");
+				}
+
+				iEnd = std::min(iResourceEnd, iEnd);
+			}
 		}
+
+		if (iStart > iEnd)
+		{
+			// This range starts behind the end of the resource, or asks for its last 0
+			// bytes. Ranges with one range that can be satisfied can be satisfied
+			// (RFC 9110 14.1.2), so go on.
+			kDebug(2, "range cannot be satisfied: {}", sRange);
+			bUnsatisfiable = true;
+			continue;
+		}
+
+		// now check for overlaps - we don't allow them
+		for (auto& RG : Ranges)
+		{
+			if (RG.GetStart() <= iEnd && iStart <= RG.GetEnd())
+			{
+				return Refuse("overlapping ranges");
+			}
+		}
+
+		Ranges.emplace_back(iStart, iEnd);
+	}
+
+	if (Ranges.empty())
+	{
+		return Refuse(bUnsatisfiable ? "start > end" : "bad ranges");
 	}
 
 	return Ranges;

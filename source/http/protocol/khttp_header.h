@@ -872,7 +872,16 @@ public:
 
 	}; // Range
 
-	/// split a range header value in a vector of Range
+	/// Split the value of a Range header into its ranges, limited to the size of the
+	/// resource. The positions are digits only (RFC 9110 14.1.2), and the ranges must not
+	/// overlap.
+	/// @param sContent the value of the Range header
+	/// @param iResourceSize the size of the resource
+	/// @param bThrow throw a KHTTPError with status 416 for ranges that are not valid, or
+	/// that the resource cannot satisfy. Without it these give no ranges, like a header that
+	/// is ignored.
+	/// @return the ranges. None for an empty header, and for a range unit other than
+	/// "bytes", which has to be ignored (RFC 9110 14.2).
 	static std::vector<Range> GetRanges(KStringView sContent, uint64_t iResourceSize, bool bThrow = false);
 
 //------

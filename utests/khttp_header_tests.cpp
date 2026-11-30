@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include <dekaf2/http/protocol/khttp_header.h>
 #include <dekaf2/http/client/khttpclient.h>
+#include <dekaf2/http/server/khttperror.h>
 #include <dekaf2/io/streams/kstringstream.h>
 #include <dekaf2/core/strings/kjoin.h>
 #include <algorithm>
@@ -254,6 +255,105 @@ TEST_CASE("KHTTPHeader")
 		{
 			auto Ranges = KHTTPHeader::GetRanges("", iSize);
 			CHECK ( Ranges.empty() );
+		}
+	}
+
+	SECTION("GetRanges with ranges that are not valid")
+	{
+		static constexpr uint64_t iSize = 1000; // valid byte offsets 0..999
+
+		// Positions are digits only: none of these may be read as the number it starts
+		// with, or as 0. With bThrow they are refused, without it they give no ranges.
+		for (KStringView sRange : {
+			"bytes=x-", "bytes=abc", "bytes=12abc-", "bytes=0x10-", "bytes=1-2,x-", "bytes=5-x",
+			"bytes=-x", "bytes=-", "bytes=", "bytes", "5-10", "bytes=+5-", "bytes=-5-", "bytes=1-2-3",
+			"bytes=1.5-", "bytes=18446744073709551616-" /* does not fit into 64 bits */ })
+		{
+			INFO ( sRange );
+			CHECK ( KHTTPHeader::GetRanges(sRange, iSize).empty() );
+			CHECK_THROWS_AS ( KHTTPHeader::GetRanges(sRange, iSize, true), const KHTTPError& );
+		}
+
+		// the end before the start
+		CHECK ( KHTTPHeader::GetRanges("bytes=5-3", iSize).empty() );
+		CHECK_THROWS_AS ( KHTTPHeader::GetRanges("bytes=5-3", iSize, true), const KHTTPError& );
+
+		// ranges that the resource cannot satisfy
+		for (KStringView sRange : { "bytes=-0", "bytes=1000-", "bytes=5000-6000" })
+		{
+			INFO ( sRange );
+			CHECK ( KHTTPHeader::GetRanges(sRange, iSize).empty() );
+			CHECK_THROWS_AS ( KHTTPHeader::GetRanges(sRange, iSize, true), const KHTTPError& );
+		}
+
+		// the status of the refusal
+		try
+		{
+			KHTTPHeader::GetRanges("bytes=x-", iSize, true);
+			CHECK ( false );
+		}
+		catch (const KHTTPError& Error)
+		{
+			CHECK ( Error.GetHTTPStatusCode() == KHTTPError::H4xx_RANGE_NOT_SATISFIABLE );
+		}
+	}
+
+	SECTION("GetRanges with a range unit that is not understood")
+	{
+		static constexpr uint64_t iSize = 1000;
+
+		// has to be ignored, also where ranges that are not valid are refused
+		for (KStringView sRange : { "octets=1-2", "items=0-9", "lines=x" })
+		{
+			INFO ( sRange );
+			CHECK ( KHTTPHeader::GetRanges(sRange, iSize).empty() );
+			CHECK_NOTHROW ( KHTTPHeader::GetRanges(sRange, iSize, true) );
+			CHECK ( KHTTPHeader::GetRanges(sRange, iSize, true).empty() );
+		}
+
+		// the name of the unit in any case
+		auto Ranges = KHTTPHeader::GetRanges("Bytes=1-2", iSize, true);
+		REQUIRE ( Ranges.size() == 1 );
+		CHECK ( Ranges.front().GetStart() == 1 );
+	}
+
+	SECTION("GetRanges with several ranges")
+	{
+		static constexpr uint64_t iSize = 1000;
+
+		{
+			auto Ranges = KHTTPHeader::GetRanges("bytes=0-9, 20-29,,-10", iSize, true);
+			REQUIRE ( Ranges.size() == 3 );
+			CHECK ( Ranges[0].GetStart() ==   0 );
+			CHECK ( Ranges[0].GetEnd()   ==   9 );
+			CHECK ( Ranges[1].GetStart() ==  20 );
+			CHECK ( Ranges[1].GetEnd()   ==  29 );
+			CHECK ( Ranges[2].GetStart() == 990 );
+			CHECK ( Ranges[2].GetEnd()   == 999 );
+		}
+
+		{
+			// white space around the positions
+			auto Ranges = KHTTPHeader::GetRanges("bytes= 7 - 8 ", iSize, true);
+			REQUIRE ( Ranges.size() == 1 );
+			CHECK ( Ranges.front().GetStart() == 7 );
+			CHECK ( Ranges.front().GetEnd()   == 8 );
+		}
+
+		{
+			// a range that cannot be satisfied beside one that can
+			auto Ranges = KHTTPHeader::GetRanges("bytes=5000-,1-2", iSize, true);
+			REQUIRE ( Ranges.size() == 1 );
+			CHECK ( Ranges.front().GetStart() == 1 );
+			CHECK ( Ranges.front().GetEnd()   == 2 );
+		}
+
+		// ranges that overlap: at the start, at the end, and one that holds another
+		for (KStringView sRange : { "bytes=0-10,5-20", "bytes=5-20,0-10", "bytes=1-2,0-", "bytes=0-,1-2", "bytes=5-5,5-5" })
+		{
+			INFO ( sRange );
+			CHECK ( KHTTPHeader::GetRanges(sRange, iSize).empty() );
+			CHECK_THROWS_AS ( KHTTPHeader::GetRanges(sRange, iSize, true), const KHTTPError& );
 		}
 	}
 }

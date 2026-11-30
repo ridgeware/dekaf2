@@ -978,10 +978,32 @@ bool KWebSocket::Frame::Write(KOutStream& OutStream, bool bMaskTx, KInStream& Pa
 	bool bIsLast   = { false };
 	bool bIsFirst  = {  true };
 
+	if (Payload.istream().fail())
+	{
+		kDebug(1, "the payload stream is not good for reading");
+		return false;
+	}
+
 	for (;!bIsLast;)
 	{
 		auto iFragment = std::min(len, KDefaultCopyBufSize);
 		auto iRead = Payload.Read(m_sPayload, iFragment);
+
+		if (iRead < iFragment && !Payload.istream().eof())
+		{
+			// this is not the end of the stream, but a failed read - which would
+			// neither count len down nor end the loop
+			kDebug(1, "cannot read from the payload stream");
+			m_sPayload.clear();
+			return false;
+		}
+
+		if (bIsFirst && !iRead)
+		{
+			// no payload, no message
+			return true;
+		}
+
 		SetPayloadLen(iRead);
 		len -= iRead;
 		bIsLast = len == 0 || Payload.istream().eof();

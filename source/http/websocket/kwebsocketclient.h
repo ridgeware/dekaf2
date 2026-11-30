@@ -124,10 +124,17 @@ public:
 
 	// the web socket abstraction for reading and writing
 
-	/// write from stream, creates one or more sent frames with continuation
+	/// Write one message from a stream, in one or more frames with continuation. A stream
+	/// without content sends nothing.
+	/// @param stream the stream to read the message from
+	/// @param len the count of bytes to write, or npos to write until the stream ends
+	/// @returns false without a connection, if the stream cannot be read, or if the write
+	/// failed. If that happens after the first frame, the server has a part of the message:
+	/// close the connection.
 	bool Write(KInStream& stream, std::size_t len = npos);
 
-	/// write from string, creates one sent frame
+	/// Write one message from a string, in one frame. An empty string sends nothing.
+	/// @returns false without a connection, or if the write failed
 	bool Write(KString sBuffer);
 
 	/// send a ping frame to the server (the server answers with a pong)

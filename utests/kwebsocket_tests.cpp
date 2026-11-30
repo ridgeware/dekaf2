@@ -10,6 +10,10 @@
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/net/tcp/ktcpserver.h>
 #include <dekaf2/net/util/kiostreamsocket.h>
+#include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/io/readwrite/kreader.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <future>
 #include <memory>
@@ -1991,7 +1995,7 @@ TEST_CASE("KWebSocketClient stream write")
 {
 	SECTION("text, with a length")
 	{
-		KWebSocketClientPair Pair(7690, chrono::seconds(2));
+		KWebSocketClientPair Pair(7701, chrono::seconds(2));
 		REQUIRE ( Pair.pServer != nullptr );
 
 		KString sPayload = "stream payload, and more";
@@ -2006,7 +2010,7 @@ TEST_CASE("KWebSocketClient stream write")
 
 	SECTION("binary, the whole stream")
 	{
-		KWebSocketClientPair Pair(7691, chrono::seconds(2));
+		KWebSocketClientPair Pair(7702, chrono::seconds(2));
 		REQUIRE ( Pair.pServer != nullptr );
 
 		Pair.Client.SetBinary();
@@ -2019,5 +2023,238 @@ TEST_CASE("KWebSocketClient stream write")
 		CHECK ( Pair.pServer->Read(sFrame) );
 		CHECK ( sFrame == sPayload );
 		CHECK ( Pair.pServer->GetFrame().Type() == KWebSocket::FrameHeader::Binary );
+	}
+
+	SECTION("a stream that ends at the size of a fragment")
+	{
+		KWebSocketClientPair Pair(7703, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		KString sPayload;
+
+		for (std::size_t i = 0; i < 2 * KDefaultCopyBufSize; ++i)
+		{
+			sPayload += static_cast<char>('a' + i % 26);
+		}
+
+		KInStringStream iss(sPayload);
+		CHECK ( Pair.Client.Write(iss) );
+
+		KString sFrame;
+		CHECK ( Pair.pServer->Read(sFrame) );
+		CHECK ( (sFrame == sPayload) );
+	}
+
+	SECTION("a stream that is shorter than the length")
+	{
+		KWebSocketClientPair Pair(7704, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		KString sPayload = "short";
+		KInStringStream iss(sPayload);
+		CHECK ( Pair.Client.Write(iss, 100) );
+
+		KString sFrame;
+		CHECK ( Pair.pServer->Read(sFrame) );
+		CHECK ( sFrame == "short" );
+	}
+
+	SECTION("a stream without content sends nothing")
+	{
+		KWebSocketClientPair Pair(7705, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		KString sEmpty;
+		KInStringStream Empty(sEmpty);
+		CHECK ( Pair.Client.Write(Empty) );
+
+		// neither does a length of zero
+		KString sPayload = "payload";
+		KInStringStream iss(sPayload);
+		CHECK ( Pair.Client.Write(iss, 0) );
+
+		// nor a stream that was read to its end
+		KString sAll;
+		CHECK ( iss.Read(sAll, 100) == 7 );
+		CHECK ( Pair.Client.Write(iss) );
+
+		// like the write of an empty string
+		CHECK ( Pair.Client.Write(KString{}) );
+
+		// the server reads an empty message as a message, and here it gets the next one
+		CHECK ( Pair.Client.Write("next") );
+
+		KString sFrame;
+		CHECK ( Pair.pServer->Read(sFrame) );
+		CHECK ( sFrame == "next" );
+	}
+
+	SECTION("a stream that cannot be read")
+	{
+		KWebSocketClientPair Pair(7706, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		// a file that does not exist
+		KTempDir TempDir;
+		KInFile File(kFormat("{}/missing.txt", TempDir.Name()));
+		CHECK ( Pair.Client.Write(File) == false );
+
+		// a stream without buffer: its read fails without telling the end of the stream
+		std::istream NoBuffer(nullptr);
+		KInStream Unreadable(NoBuffer);
+		CHECK ( Pair.Client.Write(Unreadable) == false );
+
+		// the connection is intact, and the server saw nothing of both
+		CHECK ( Pair.Client.Write("next") );
+
+		KString sFrame;
+		CHECK ( Pair.pServer->Read(sFrame) );
+		CHECK ( sFrame == "next" );
+	}
+
+	SECTION("not connected")
+	{
+		KWebSocketClient Client { KHTTPStreamOptions{} };
+
+		KString sPayload = "payload";
+		KInStringStream iss(sPayload);
+		CHECK ( Client.Write(iss) == false );
+		CHECK ( Client.Write("payload") == false );
+		// the stream was not touched
+		KString sAll;
+		CHECK ( iss.Read(sAll, 100) == 7 );
+	}
+}
+
+TEST_CASE("KWebSocket::Frame stream write")
+{
+	// a buffer that fails after a count of bytes, without telling the end of the stream
+	struct FailingBuf : std::streambuf
+	{
+		FailingBuf(std::size_t iGood) : m_iGood(iGood) {}
+
+		std::streamsize xsgetn(char_type* sBuffer, std::streamsize iCount) override
+		{
+			auto iRead = std::min(static_cast<std::size_t>(iCount), m_iGood);
+
+			if (!iRead)
+			{
+				return -1;
+			}
+
+			std::fill_n(sBuffer, iRead, 'x');
+			m_iGood -= iRead;
+
+			return static_cast<std::streamsize>(iRead);
+		}
+
+		std::size_t m_iGood;
+	};
+
+	// the frames of sWire: one character for each, T for a text frame, C for a
+	// continuation, lower case without FIN, followed by the size of the payload
+	auto Frames = [](KStringView sWire) -> KString
+	{
+		KString sFrames;
+		KInStringStream iss(sWire);
+
+		for (;;)
+		{
+			KWebSocket::FrameHeader Header;
+
+			if (!Header.Read(iss))
+			{
+				break;
+			}
+
+			KString sPayload;
+			iss.Read(sPayload, Header.AnnouncedSize());
+
+			bool bContinuation = Header.Type() == KWebSocket::FrameHeader::Continuation;
+			auto chType        = Header.Finished() ? (bContinuation ? 'C' : 'T') : (bContinuation ? 'c' : 't');
+			sFrames += kFormat("{}{} ", chType, sPayload.size());
+		}
+
+		return sFrames;
+	};
+
+	SECTION("fragments")
+	{
+		struct Case
+		{
+			std::size_t iSize;      // the size of the stream
+			std::size_t iLen;       // the length to write
+			KStringView sFrames;    // the expected frames
+		};
+
+		static constexpr std::array<Case, 9> Cases
+		{{
+			{     0,  npos, ""               },
+			{    10,     0, ""               },
+			{    10,  npos, "T10 "           },
+			{    10,   100, "T10 "           },
+			{    10,     4, "T4 "            },
+			{  4096,  4096, "T4096 "         },
+			// the end of the stream shows with the next read only
+			{  4096,  npos, "t4096 C0 "      },
+			{  5000,  npos, "t4096 C904 "    },
+			{ 10000,  9000, "t4096 c4096 C808 " },
+		}};
+
+		for (const auto& Case : Cases)
+		{
+			INFO ( kFormat("size {}, len {}", Case.iSize, Case.iLen) );
+
+			KString sPayload(Case.iSize, 'x');
+			KInStringStream Payload(sPayload);
+			KString sWire;
+			KOutStringStream oss(sWire);
+			KWebSocket::Frame Frame;
+
+			CHECK ( Frame.Write(oss, false, Payload, false, Case.iLen) );
+			CHECK ( Frames(sWire) == Case.sFrames );
+		}
+	}
+
+	SECTION("a stream that fails at once")
+	{
+		FailingBuf Buf(0);
+		std::istream Stream(&Buf);
+		KInStream Payload(Stream);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+
+		CHECK ( Frame.Write(oss, false, Payload, false) == false );
+		CHECK ( sWire.empty() );
+	}
+
+	SECTION("a stream that fails after the first fragment")
+	{
+		// a read that returns less than asked for counts as the end of the stream,
+		// therefore the failure comes with a read of its own
+		FailingBuf Buf(KDefaultCopyBufSize);
+		std::istream Stream(&Buf);
+		KInStream Payload(Stream);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+
+		// the write ends, and it does not complete the message
+		CHECK ( Frame.Write(oss, false, Payload, false) == false );
+		CHECK ( Frames(sWire) == "t4096 " );
+	}
+
+	SECTION("a stream in a failed state")
+	{
+		KString sPayload = "payload";
+		KInStringStream Payload(sPayload);
+		Payload.istream().setstate(std::ios::failbit);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+
+		CHECK ( Frame.Write(oss, false, Payload, false) == false );
+		CHECK ( sWire.empty() );
 	}
 }

@@ -283,6 +283,11 @@ bool KWebSocketClient::Connect (KStringView sWebSocketProtocols)
 bool KWebSocketClient::Write(KInStream& stream, std::size_t len)
 //-----------------------------------------------------------------------------
 {
+	if (!Good())
+	{
+		return false;
+	}
+
 	class KWebSocket::Frame OutFrame;
 
 	return OutFrame.Write(Request.UnfilteredStream(), true, stream, m_bIsBinary, len);
@@ -293,7 +298,12 @@ bool KWebSocketClient::Write(KInStream& stream, std::size_t len)
 bool KWebSocketClient::Write(KString sBuffer)
 //-----------------------------------------------------------------------------
 {
-	if (!sBuffer.empty() && Good())
+	if (!Good())
+	{
+		return false;
+	}
+
+	if (!sBuffer.empty())
 	{
 		class KWebSocket::Frame OutFrame;
 

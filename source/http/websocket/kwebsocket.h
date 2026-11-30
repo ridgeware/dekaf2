@@ -387,7 +387,9 @@ public:
 		/// masking is required from client to server, and forbidden from server to client
 		bool           Write      (KOutStream& OutStream, bool bMaskTx);
 		/// set binary or text payload from input stream, and write it, possibly in multiple frames -
-		/// masking is required from client to server, and forbidden from server to client
+		/// masking is required from client to server, and forbidden from server to client.
+		/// A stream without content writes nothing. Returns false if the stream cannot be read
+		/// or the write failed, which may leave a message that lacks its last frame.
 		bool           Write      (KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len = npos);
 		/// creates mask key and masks payload - call only as a websocket client
 		void           Mask       ();

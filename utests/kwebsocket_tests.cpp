@@ -1550,6 +1550,13 @@ TEST_CASE("KWebSocketClient ReadState")
 		KStringRef sFrame;
 		CHECK ( Pair.Client.Read(sFrame) == 0 );
 		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+
+		// a further read does not wait for input that cannot come anymore
+		KStopTime Timer;
+		CHECK ( Pair.Client.Read(sFrame) == 0 );
+		CHECK ( Pair.Client.Read() == std::istream::traits_type::eof() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+		CHECK ( Timer.elapsed() < chrono::seconds(1) );
 	}
 
 	SECTION("a lost connection")
@@ -1620,6 +1627,298 @@ TEST_CASE("KWebSocketClient ReadState")
 		CHECK ( sFrame == "fragmented" );
 		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
 	}
+}
+
+TEST_CASE("KWebSocketClient ReadLine")
+{
+	SECTION("not connected")
+	{
+		KWebSocketClient Client { KHTTPStreamOptions{} };
+
+		KStringRef sLine { "old content" };
+		CHECK ( Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Client.GetReadState() == KWebSocket::ReadState::Error );
+	}
+
+	SECTION("lines within and across messages")
+	{
+		KWebSocketClientPair Pair(7690, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		// one line in a message, three lines in a message, and a line in three messages
+		CHECK ( Pair.pServer->Write("first\n", false) );
+		CHECK ( Pair.pServer->Write("second\n\nfourth\r\n", false) );
+		CHECK ( Pair.pServer->Write("fi", false) );
+		CHECK ( Pair.pServer->Write("f", false) );
+		CHECK ( Pair.pServer->Write("th\nsixth", false) );
+		// and one in two fragments of a message
+		CHECK ( Pair.pServer->Write(KWebSocket::Frame(KWebSocket::Frame::FrameType::Text,         " goes",  false)) );
+		CHECK ( Pair.pServer->Write(KWebSocket::Frame(KWebSocket::Frame::FrameType::Continuation, " on\n", true )) );
+
+		KStringRef sLine { "old content" };
+
+		for (KStringView sExpected : { "first\n", "second\n", "\n", "fourth\r\n", "fifth\n", "sixth goes on\n" })
+		{
+			INFO ( sExpected );
+			CHECK ( Pair.Client.ReadLine(sLine) );
+			CHECK ( sLine == sExpected );
+			CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
+		}
+	}
+
+	SECTION("a line that is larger than a message, and a ping in between")
+	{
+		KWebSocketClientPair Pair(7691, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		constexpr int iParts = 20;
+
+		KString sExpected;
+
+		for (int i = 0; i < iParts; ++i)
+		{
+			sExpected += KString(70000 + i, static_cast<char>('a' + i));
+		}
+
+		sExpected += "\n";
+
+		std::atomic<int> iWritten { 0 };
+
+		// the server writes more than the connection buffers
+		std::thread Writer([&]()
+		{
+			for (int i = 0; i < iParts; ++i)
+			{
+				if (Pair.pServer->Write(KString(70000 + i, static_cast<char>('a' + i)), false))
+				{
+					++iWritten;
+				}
+
+				if (i == 10 && Pair.pServer->Ping("ping payload\n"))
+				{
+					++iWritten;
+				}
+			}
+
+			if (Pair.pServer->Write("\nnext\n", false))
+			{
+				++iWritten;
+			}
+		});
+
+		KStringRef sLine;
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine.size() == sExpected.size() );
+		CHECK ( (sLine == sExpected) );
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "next\n" );
+
+		Writer.join();
+		CHECK ( iWritten == iParts + 2 );
+	}
+
+	SECTION("the maximum size")
+	{
+		KWebSocketClientPair Pair(7692, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		CHECK ( Pair.pServer->Write("0123456789", false) );
+		CHECK ( Pair.pServer->Write("abcde\nfgh\n", false) );
+
+		KStringRef sLine;
+		// a line that is longer comes in parts
+		CHECK ( Pair.Client.ReadLine(sLine, 4) );
+		CHECK ( sLine == "0123" );
+		// also across messages
+		CHECK ( Pair.Client.ReadLine(sLine, 8) );
+		CHECK ( sLine == "456789ab" );
+		// the EOL counts
+		CHECK ( Pair.Client.ReadLine(sLine, 3) );
+		CHECK ( sLine == "cde" );
+		CHECK ( Pair.Client.ReadLine(sLine, 3) );
+		CHECK ( sLine == "\n" );
+		CHECK ( Pair.Client.ReadLine(sLine, 4) );
+		CHECK ( sLine == "fgh\n" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
+	}
+
+	SECTION("a timeout within a line, then reading on")
+	{
+		KWebSocketClientPair Pair(7693, chrono::milliseconds(300));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		// a timeout without input
+		KStringRef sLine { "old content" };
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+		CHECK ( Pair.Client.Good() );
+
+		// the start of a line, in two messages
+		CHECK ( Pair.pServer->Write("start", false) );
+		CHECK ( Pair.pServer->Write(" of", false) );
+
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+		CHECK ( Pair.Client.Good() );
+
+		// and a second timeout loses as little as the first
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+
+		CHECK ( Pair.pServer->Write(" a line", false) );
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+
+		CHECK ( Pair.pServer->Write("\nnext", false) );
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "start of a line\n" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
+
+		// the connection still works in the other direction
+		CHECK ( Pair.Client.Write("reply") );
+		KString sReply;
+		CHECK ( Pair.pServer->Read(sReply) );
+		CHECK ( sReply == "reply" );
+
+		// the start of a line that was not completed is there for the other reads, in order
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+		CHECK ( Pair.pServer->Write(" message", false) );
+
+		CHECK ( Pair.Client.Read() == 'n' );
+		KStringRef sFrame;
+		CHECK ( Pair.Client.Read(sFrame) == 3 );
+		CHECK ( sFrame == "ext" );
+		sFrame.clear();
+		CHECK ( Pair.Client.Read(sFrame) == 8 );
+		CHECK ( sFrame == " message" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
+	}
+
+	SECTION("a Close frame of the server")
+	{
+		KWebSocketClientPair Pair(7694, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		CHECK ( Pair.pServer->Write("line\nrest", false) );
+		CHECK ( Pair.pServer->Close() );
+
+		KStringRef sLine;
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "line\n" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
+
+		// the characters after the last EOL are the last line
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "rest" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+	}
+
+	SECTION("a Close frame of the server after a complete line")
+	{
+		KWebSocketClientPair Pair(7695, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		CHECK ( Pair.pServer->Write("line\n", false) );
+		CHECK ( Pair.pServer->Close() );
+
+		KStringRef sLine;
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "line\n" );
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( sLine.empty() );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+	}
+
+	SECTION("a lost connection")
+	{
+		KWebSocketClientPair Pair(7696, chrono::seconds(2));
+		REQUIRE ( Pair.pServer != nullptr );
+
+		CHECK ( Pair.pServer->Write("rest", false) );
+		// the server goes away without a Close frame
+		Pair.pServer.reset();
+
+		KStringRef sLine;
+		CHECK ( Pair.Client.ReadLine(sLine) );
+		CHECK ( sLine == "rest" );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Error );
+
+		CHECK ( Pair.Client.ReadLine(sLine) == false );
+		CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Error );
+	}
+}
+
+TEST_CASE("KWebSocketClient: a new connection")
+{
+	KWebSocketClientPair Pair(7697, chrono::milliseconds(300));
+	REQUIRE ( Pair.pServer != nullptr );
+
+	// the start of a line stays unread after the timeout, then the server closes
+	CHECK ( Pair.pServer->Write("unread", false) );
+
+	KStringRef sLine;
+	CHECK ( Pair.Client.ReadLine(sLine) == false );
+	CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+
+	CHECK ( Pair.pServer->Close() );
+	CHECK ( Pair.Client.ReadLine(sLine) );
+	CHECK ( sLine == "unread" );
+	CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::PeerClose );
+
+	// once more, this time the unread input is not asked for
+	KWebSocketClientPair Second(7698, chrono::milliseconds(300));
+	REQUIRE ( Second.pServer != nullptr );
+
+	CHECK ( Second.pServer->Write("unread", false) );
+	CHECK ( Second.Client.ReadLine(sLine) == false );
+	CHECK ( Second.Client.GetReadState() == KWebSocket::ReadState::Timeout );
+	CHECK ( Second.pServer->Close() );
+
+	// the client connects to another server: neither the unread input nor the read
+	// state of the old connection are left
+	KWebSocketHandoverServer Server(7699);
+	Server.Start(chrono::seconds(2), false);
+
+	Second.Client.URL() = KURL("ws://127.0.0.1:7699/");
+	REQUIRE ( Second.Client.Connect() );
+
+	auto ServerStream = Server.WaitForSocket();
+	REQUIRE ( ServerStream != nullptr );
+	REQUIRE ( ServerStream->Good() );
+
+	auto pServer = KWebSocket::Create(ServerStream, [](KWebSocket&){}, false);
+	CHECK ( pServer->Write("new\n", false) );
+
+	CHECK ( Second.Client.ReadLine(sLine) );
+	CHECK ( sLine == "new\n" );
+	CHECK ( Second.Client.GetReadState() == KWebSocket::ReadState::Success );
+
+	// the first client saw the Close frame of its server, and reads again from another one
+	KWebSocketHandoverServer Third(7700);
+	Third.Start(chrono::seconds(2), false);
+
+	Pair.Client.URL() = KURL("ws://127.0.0.1:7700/");
+	REQUIRE ( Pair.Client.Connect() );
+
+	ServerStream = Third.WaitForSocket();
+	REQUIRE ( ServerStream != nullptr );
+	REQUIRE ( ServerStream->Good() );
+
+	pServer = KWebSocket::Create(ServerStream, [](KWebSocket&){}, false);
+	CHECK ( pServer->Write("again\n", false) );
+
+	CHECK ( Pair.Client.ReadLine(sLine) );
+	CHECK ( sLine == "again\n" );
+	CHECK ( Pair.Client.GetReadState() == KWebSocket::ReadState::Success );
 }
 
 TEST_CASE("KWebSocket control frames within a message")

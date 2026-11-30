@@ -184,6 +184,10 @@ bool KWebSocketClient::Connect (KStringView sWebSocketProtocols)
 	bool bResult { false };
 	auto sClientSecKey = KWebSocket::GenerateClientSecKey();
 
+	// a new connection starts without the unread input and the read state of a previous one
+	m_sRXBuffer = KStringView{};
+	m_ReadState = KWebSocket::ReadState::Success;
+
 	AddHeader(KHTTPHeader::UPGRADE               , "websocket"   );
 	AddHeader(KHTTPHeader::CONNECTION            , "Upgrade"     );
 	AddHeader(KHTTPHeader::SEC_WEBSOCKET_KEY     , sClientSecKey );
@@ -390,6 +394,12 @@ bool KWebSocketClient::GetNextFrameIfEmpty()
 {
 	if (m_sRXBuffer.empty())
 	{
+		if (m_ReadState == KWebSocket::ReadState::PeerClose)
+		{
+			// the server sends no more data after its Close frame (RFC 6455 5.5.1)
+			return false;
+		}
+
 		if (!Good())
 		{
 			m_ReadState = KWebSocket::ReadState::Error;
@@ -502,8 +512,56 @@ std::size_t KWebSocketClient::Read(KStringRef& sBuffer, std::size_t len)
 bool KWebSocketClient::ReadLine(KStringRef& sBuffer, std::size_t maxlen)
 //-----------------------------------------------------------------------------
 {
-	// TODO
-	return false;
+	sBuffer.clear();
+
+	while (sBuffer.size() < maxlen)
+	{
+		if (!GetNextFrameIfEmpty())
+		{
+			switch (m_ReadState)
+			{
+				case KWebSocket::ReadState::Timeout:
+					// The connection is alive, and the rest of the line may still come.
+					// The receive buffer is empty now: what was read of the line becomes
+					// its content again, for the next read of any kind.
+					if (!sBuffer.empty())
+					{
+						m_sRXUnread = std::move(sBuffer);
+						m_sRXBuffer = m_sRXUnread;
+						sBuffer.clear();
+					}
+
+					return false;
+
+				case KWebSocket::ReadState::PeerClose:
+				case KWebSocket::ReadState::Error:
+					// no more input will come: the characters after the last EOL are the last line
+					return !sBuffer.empty();
+
+				case KWebSocket::ReadState::Success:
+					break;
+			}
+
+			return false;
+		}
+
+		auto sAvailable = m_sRXBuffer.substr(0, maxlen - sBuffer.size());
+		auto iEOL       = sAvailable.find('\n');
+
+		if (iEOL != KStringView::npos)
+		{
+			sBuffer.append(sAvailable.data(), iEOL + 1);
+			m_sRXBuffer.remove_prefix(iEOL + 1);
+
+			return true;
+		}
+
+		sBuffer.append(sAvailable.data(), sAvailable.size());
+		m_sRXBuffer.remove_prefix(sAvailable.size());
+	}
+
+	// a line of the maximum size, or more
+	return !sBuffer.empty();
 
 } // ReadLine
 

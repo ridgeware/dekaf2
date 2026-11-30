@@ -151,7 +151,15 @@ public:
 	/// timeout is the one set with SetTimeout().
 	KWebSocket::ReadState GetReadState() const { return m_ReadState; }
 
-	/// read one line into sBuffer, including EOL - not yet implemented
+	/// Read one line into sBuffer, including EOL. The received messages count as one
+	/// stream of characters: a line may span frames and messages, and a message may
+	/// hold several lines.
+	/// @param sBuffer receives the line, its previous content is dropped
+	/// @param maxlen the maximum count of characters to read, a longer line is returned in parts
+	/// @returns false if no line is available - see GetReadState(). After a Timeout
+	/// the part of a line that was already received stays unread, and the next read
+	/// gets it. When the connection ends, the characters after the last EOL are
+	/// returned as a line, and GetReadState() tells the reason already.
 	bool ReadLine(KStringRef& sBuffer, std::size_t maxlen = npos);
 
 	// inherited protected methods lifted into public access
@@ -204,6 +212,7 @@ protected:
 	std::unique_ptr<KWebSocketPMCE> m_PMCE;
 	class KWebSocket::Frame m_RXFrame;
 	KString     m_sRXDecompressed;          // holds the decompressed payload when permessage-deflate is active
+	KString     m_sRXUnread;                // holds the start of a line that ReadLine() could not complete before a timeout
 	KStringView m_sRXBuffer;
 
 }; // KWebSocketClient

@@ -15,7 +15,8 @@ using namespace dekaf2;
 
 namespace {
 
-constexpr uint16_t iPort = 44371;
+// below the range from which the system takes the ports of client connections
+constexpr uint16_t iPort = 7708;
 
 /// @return how many lines of the text start with this text
 std::size_t CountLines(KStringView sText, KStringView sStart)

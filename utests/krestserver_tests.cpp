@@ -2296,7 +2296,7 @@ TEST_CASE("KRESTServer: a request without a route on a keep-alive connection")
 		KREST::Options Options;
 
 		Options.Type                 = KREST::HTTP;
-		Options.iPort                = 44372;
+		Options.iPort                = 0;
 		Options.Timeout              = chrono::seconds(2);
 		Options.bBlocking            = false;
 		Options.bCreateEphemeralCert = false;
@@ -2307,12 +2307,13 @@ TEST_CASE("KRESTServer: a request without a route on a keep-alive connection")
 		REQUIRE ( Server.Execute(Options, Routes) );
 
 		KWebClient Client;
+		auto sBase = kFormat("http://localhost:{}", Server.GetPort());
 
-		Client.Get("http://localhost:44372/quiet");
+		Client.Get(kFormat("{}/quiet", sBase));
 		CHECK ( Client.GetStatusCode() == 200 );
-		Client.Get("http://localhost:44372/quiet");
+		Client.Get(kFormat("{}/quiet", sBase));
 		CHECK ( Client.GetStatusCode() == 200 );
-		Client.Get("http://localhost:44372/nowhere");
+		Client.Get(kFormat("{}/nowhere", sBase));
 		CHECK ( Client.GetStatusCode() == 404 );
 
 		// the server writes the log after it sent the response

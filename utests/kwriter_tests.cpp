@@ -175,10 +175,12 @@ TEST_CASE("KWriter") {
 		KString sLarge;
 		sLarge = "01234567890123456789012345678901234567890123456789012345678901234567890123456789";
 
-		KMyServer Server(43234, false, 5);
-		Server.Start(chrono::seconds(5), false);
+		// the system picks the port: a fixed one may be taken by a connection of
+		// another test, as the port of its client side
+		KMyServer Server(0, false, 5);
+		REQUIRE ( Server.Start(chrono::seconds(5), false) );
 
-		KTCPClient stream("localhost:43234", chrono::seconds(5));
+		KTCPClient stream(kFormat("localhost:{}", Server.GetPort()), chrono::seconds(5));
 		stream.Write(sLarge);
 		stream.Write('\n');
 		stream.Flush();
@@ -201,10 +203,12 @@ TEST_CASE("KWriter") {
 			sLarge += "01234567890123456789012345678901234567890123456789012345678901234567890123456789";
 		}
 
-		KMyServer Server(43235, false, 5);
-		Server.Start(chrono::seconds(5), false);
+		// the system picks the port: a fixed one may be taken by a connection of
+		// another test, as the port of its client side
+		KMyServer Server(0, false, 5);
+		REQUIRE ( Server.Start(chrono::seconds(5), false) );
 
-		KTCPClient stream("localhost:43235", chrono::seconds(5));
+		KTCPClient stream(kFormat("localhost:{}", Server.GetPort()), chrono::seconds(5));
 		stream.Write(sLarge);
 		stream.Write('\n');
 		stream.Flush();
@@ -292,12 +296,12 @@ TEST_CASE("KWriter") {
 		KString sLarge;
 		sLarge = "01234567890123456789012345678901234567890123456789012345678901234567890123456789";
 
-		KMyServer Server(43236, true, 5);
+		KMyServer Server(0, true, 5);
 		Server.SetTLSCertificates(sCert, sKey);
-		Server.Start(chrono::seconds(10), false);
+		REQUIRE ( Server.Start(chrono::seconds(10), false) );
 
 		KTLSContext TLSContext(false);
-		KTLSClient stream(TLSContext, "localhost:43236", KStreamOptions(KStreamOptions::None, chrono::seconds(10)));
+		KTLSClient stream(TLSContext, kFormat("localhost:{}", Server.GetPort()), KStreamOptions(KStreamOptions::None, chrono::seconds(10)));
 		stream.Write(sLarge);
 		stream.Write('\n');
 		stream.Flush();
@@ -321,12 +325,12 @@ TEST_CASE("KWriter") {
 			sLarge += "01234567890123456789012345678901234567890123456789012345678901234567890123456789";
 		}
 
-		KMyServer Server(43237, true, 5);
+		KMyServer Server(0, true, 5);
 		Server.SetTLSCertificates(sCert, sKey);
-		Server.Start(chrono::seconds(5), false);
+		REQUIRE ( Server.Start(chrono::seconds(5), false) );
 
 		KTLSContext TLSContext(false);
-		KTLSClient stream(TLSContext, "localhost:43237", KStreamOptions(KStreamOptions::None, chrono::seconds(5)));
+		KTLSClient stream(TLSContext, kFormat("localhost:{}", Server.GetPort()), KStreamOptions(KStreamOptions::None, chrono::seconds(5)));
 		stream.Write(sLarge);
 		stream.Write('\n');
 		stream.Flush();

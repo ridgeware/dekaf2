@@ -2634,7 +2634,11 @@ TEST_CASE("KRESTServer: byte accounting")
 
 	std::vector<KJSON> Log;
 
-	for (auto sLine : kReadAll(sLogFile).Split("\n"))
+	// the lines are views into the content of the file, which therefore needs a name:
+	// before C++23 a temporary in the range expression ends before the loop runs
+	auto sLogContent = kReadAll(sLogFile);
+
+	for (auto sLine : sLogContent.Split("\n"))
 	{
 		if (!sLine.empty())
 		{

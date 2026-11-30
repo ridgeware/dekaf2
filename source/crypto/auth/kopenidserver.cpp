@@ -798,10 +798,14 @@ KJSON FilterClaimsByScope(const KJSON& Claims, KStringView sScope)
 KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
                                  KStringView sScope,   KStringView sNonce,
                                  KUnixTime tAuthTime,  const KJSON& jClientClaims,
-                                 KStringView sFamily,  KUnixTime tAbsoluteExpiry)
+                                 KStringView sFamily,  KUnixTime tAbsoluteExpiry,
+                                 KDuration ClientAccessTTL)
 //-----------------------------------------------------------------------------
 {
 	KUnixTime tNow = KUnixTime::now();
+
+	// the access token lifetime of the client, or the general one
+	auto AccessTTL = ClientAccessTTL.IsZero() ? m_Config.AccessTTL : ClientAccessTTL;
 
 	// --- id_token: the user's profile claims, gated by the granted scope, then the
 	// core claims. Scope gating (OIDC Core 5.4) keeps e.g. email out of a token whose
@@ -847,7 +851,7 @@ KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
 		{ "client_id", sClientID          },
 		{ "token_use", "access"           },
 		{ "iat"      , tNow.to_time_t()   },
-		{ "exp"      , (tNow + m_Config.AccessTTL).to_time_t() },
+		{ "exp"      , (tNow + AccessTTL).to_time_t() },
 		{ "scope"    , sScope             }
 	};
 	// expose the same client-scoped claims (roles) to resource servers, without
@@ -865,7 +869,7 @@ KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
 	KJSON Response {
 		{ "access_token" , std::move(sAccessToken) },
 		{ "token_type"   , "Bearer"                },
-		{ "expires_in"   , m_Config.AccessTTL.seconds().count() },
+		{ "expires_in"   , AccessTTL.seconds().count() },
 		{ "id_token"     , std::move(sIdToken)     },
 		{ "scope"        , sScope                  }
 	};
@@ -1077,7 +1081,8 @@ void KOpenIDServer::HandleToken(KRESTServer& HTTP)
 
 		// a new authorization starts a new refresh token family
 		HTTP.json.tx = IssueTokens(Code.sSubject, Code.sClientID, Code.sScope, Code.sNonce, Code.tAuthTime, jClientClaims,
-		                           KBase64Url::Encode(kGetRandom(16)), KUnixTime::now() + m_Config.RefreshAbsoluteTTL);
+		                           KBase64Url::Encode(kGetRandom(16)), KUnixTime::now() + m_Config.RefreshAbsoluteTTL,
+		                           Client.AccessTTL);
 		return;
 	}
 
@@ -1157,7 +1162,7 @@ void KOpenIDServer::HandleToken(KRESTServer& HTTP)
 		if (m_Config.AuditHook) m_Config.AuditHook(HTTP, "sso.refresh", R.sSubject, R.sClientID, true);
 
 		HTTP.json.tx = IssueTokens(R.sSubject, R.sClientID, R.sScope, KStringView{}, R.tAuthTime, jClientClaims,
-		                           sFamily, tAbsoluteExpiry);
+		                           sFamily, tAbsoluteExpiry, Client.AccessTTL);
 		return;
 	}
 

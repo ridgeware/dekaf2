@@ -1821,6 +1821,10 @@ void RenderClients(KRESTServer& HTTP, KStringView sUser, KSSOdClientStore& Clien
 	Form.Add<html::Paragraph>(html::Classes{"help"})
 	    .AddText("Forces a fresh login when the single sign-on session is older than this, even if the user is still signed in. "
 	             "Useful for sensitive apps. Leave 0 and unchecked for normal single sign-on.");
+	LabeledInput(Form, "Access token lifetime — e.g. 5m, 1h (empty = server default)", "access_ttl", html::Input::TEXT, /*bRequired=*/false).SetValue(PrefillVal(Prefill, "access_ttl"));
+	Form.Add<html::Paragraph>(html::Classes{"help"})
+	    .AddText("How long the app may use an access token before it has to renew it, at most 24h. "
+	             "A removed role or a blocked user takes effect at the app after this time at the latest.");
 	Form.Add<html::Button>("Add app");
 
 	BackLink(Body);
@@ -1882,6 +1886,10 @@ void RenderClientEdit(KRESTServer& HTTP, KStringView sUser, KStringView sClientI
 	Form.Add<html::Paragraph>(html::Classes{"help"})
 	    .AddText("Forces a fresh login when the single sign-on session is older than this, even if the user is still signed in. "
 	             "Leave 0 and unchecked for normal single sign-on.");
+	LabeledInput(Form, "Access token lifetime — e.g. 5m, 1h (empty = server default)", "access_ttl", html::Input::TEXT, /*bRequired=*/false).SetValue(PrefillVal(Values, "access_ttl"));
+	Form.Add<html::Paragraph>(html::Classes{"help"})
+	    .AddText("How long the app may use an access token before it has to renew it, at most 24h. "
+	             "A removed role or a blocked user takes effect at the app after this time at the latest.");
 	Form.Add<html::Paragraph>(html::Classes{"help"})
 	    .AddText("Manage this app's role catalog and user assignments on its \"Manage\" page.");
 

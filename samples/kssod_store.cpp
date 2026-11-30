@@ -273,6 +273,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"  require_assignment integer not null default 0,"     // only assigned users may use this client
 		"  force_login        integer not null default 0,"     // re-auth policy: always prompt, never silent SSO
 		"  max_auth_age       integer not null default 0,"     // re-auth policy: force fresh login when OP session older than this many seconds (0 = no limit)
+		"  access_ttl         integer not null default 0,"     // access token lifetime in seconds (0 = the general one)
 		"  created_utc        integer not null default 0"
 		")",
 
@@ -345,6 +346,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"alter table kssod_clients add column require_assignment integer not null default 0",
 		"alter table kssod_clients add column force_login integer not null default 0",
 		"alter table kssod_clients add column max_auth_age integer not null default 0",
+		"alter table kssod_clients add column access_ttl integer not null default 0",
 		"alter table kssod_roles add column is_default integer not null default 0",
 		"alter table kssod_assignments add column access integer not null default 1",
 		"alter table kssod_users add column totp_secret text not null default ''",
@@ -2213,7 +2215,7 @@ bool KSSOdClientStore::Lookup(KStringView sClientID, Client& Out)
 	if (!db.IsOpen()) return false;
 
 	auto Query = db.ExecQuery(
-		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, force_login, max_auth_age "
+		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, force_login, max_auth_age, access_ttl "
 		"from kssod_clients where client_id=?1", sClientID);
 	if (!Query.Next()) return false;
 
@@ -2226,6 +2228,7 @@ bool KSSOdClientStore::Lookup(KStringView sClientID, Client& Out)
 	Out.bPublic                = Row.Col(6).Int64() != 0;
 	Out.bForceLogin            = Row.Col(7).Int64() != 0;
 	Out.MaxAuthAge             = KDuration(chrono::seconds(Row.Col(8).Int64())); // stored as seconds
+	Out.AccessTTL              = KDuration(chrono::seconds(Row.Col(9).Int64()));
 	return true;
 
 } // Lookup
@@ -2244,8 +2247,8 @@ bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment)
 	KString sScopes;     sScopes.Join(Client.Scopes, "\n");
 
 	return static_cast<bool>(db.ExecSQL(
-		"insert into kssod_clients (client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, created_utc) "
-		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+		"insert into kssod_clients (client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl, created_utc) "
+		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
 		Client.sClientID,
 		Client.sClientSecretHash,
 		sRedirect,
@@ -2255,6 +2258,7 @@ bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment)
 		static_cast<int64_t>(bRequireAssignment ? 1 : 0),
 		static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
 		static_cast<int64_t>(Client.MaxAuthAge.seconds().count()), // KDuration -> seconds at the SQLite boundary
+		static_cast<int64_t>(Client.AccessTTL.seconds().count()),
 		static_cast<int64_t>(KUnixTime::now().to_time_t())));
 
 } // AddClient
@@ -2277,7 +2281,7 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 	{
 		return static_cast<bool>(db.ExecSQL(
 			"update kssod_clients set secret_hash=?2, redirect_uris=?3, postlogout_uris=?4, "
-			"scopes=?5, is_public=?6, require_assignment=?7, force_login=?8, max_auth_age=?9 where client_id=?1",
+			"scopes=?5, is_public=?6, require_assignment=?7, force_login=?8, max_auth_age=?9, access_ttl=?10 where client_id=?1",
 			Client.sClientID,
 			Client.sClientSecretHash,
 			sRedirect,
@@ -2286,12 +2290,13 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 			static_cast<int64_t>(Client.bPublic ? 1 : 0),
 			static_cast<int64_t>(bRequireAssignment ? 1 : 0),
 			static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
-			static_cast<int64_t>(Client.MaxAuthAge.seconds().count())));
+			static_cast<int64_t>(Client.MaxAuthAge.seconds().count()),
+			static_cast<int64_t>(Client.AccessTTL.seconds().count())));
 	}
 
 	return static_cast<bool>(db.ExecSQL(
 		"update kssod_clients set redirect_uris=?2, postlogout_uris=?3, scopes=?4, "
-		"is_public=?5, require_assignment=?6, force_login=?7, max_auth_age=?8 where client_id=?1",
+		"is_public=?5, require_assignment=?6, force_login=?7, max_auth_age=?8, access_ttl=?9 where client_id=?1",
 		Client.sClientID,
 		sRedirect,
 		sPostLogout,
@@ -2299,7 +2304,8 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 		static_cast<int64_t>(Client.bPublic ? 1 : 0),
 		static_cast<int64_t>(bRequireAssignment ? 1 : 0),
 		static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
-		static_cast<int64_t>(Client.MaxAuthAge.seconds().count())));
+		static_cast<int64_t>(Client.MaxAuthAge.seconds().count()),
+		static_cast<int64_t>(Client.AccessTTL.seconds().count())));
 
 } // UpdateClient
 
@@ -2313,7 +2319,7 @@ bool KSSOdClientStore::LookupInfo(KStringView sClientID, ClientInfo& Out)
 	if (!db.IsOpen()) return false;
 
 	auto Query = db.ExecQuery(
-		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age "
+		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl "
 		"from kssod_clients where client_id=?1", sClientID);
 	if (!Query.Next()) return false;
 
@@ -2327,6 +2333,7 @@ bool KSSOdClientStore::LookupInfo(KStringView sClientID, ClientInfo& Out)
 	Out.bRequireAssignment            = Row.Col(7).Int64() != 0;
 	Out.Client.bForceLogin            = Row.Col(8).Int64() != 0;
 	Out.Client.MaxAuthAge             = KDuration(chrono::seconds(Row.Col(9).Int64()));
+	Out.Client.AccessTTL              = KDuration(chrono::seconds(Row.Col(10).Int64()));
 	return true;
 
 } // LookupInfo

@@ -749,6 +749,48 @@ std::vector<SessionView> SessionViewsFor(KRESTServer& HTTP, KSession& Session, K
 	return Out;
 }
 
+/// the longest access token lifetime that an app can get of its own
+const KDuration MaxClientAccessTTL { chrono::hours(24) };
+
+//-----------------------------------------------------------------------------
+/// Reads the access token lifetime of an app from its form field. A bare number
+/// counts as minutes, as in the field for the re-authentication, a unit suffix
+/// (30m / 1h / 2h30m) parses as a duration.
+/// @return false if the value is no duration or exceeds MaxClientAccessTTL. An
+/// empty field is valid and gives zero: the app takes the general lifetime.
+bool ParseClientAccessTTL(KString sValue, KDuration& AccessTTL)
+//-----------------------------------------------------------------------------
+{
+	AccessTTL = KDuration::zero();
+
+	sValue.Trim();
+	sValue.MakeLowerASCII();
+
+	if (sValue.empty())
+	{
+		return true;
+	}
+
+	if (KASCII::kIsDigit(sValue.back()))
+	{
+		sValue += 'm';
+	}
+
+	auto Duration = kParseDuration(sValue);
+
+	// kParseDuration yields zero for a string that it cannot parse, and a lifetime
+	// of zero is written as an empty field
+	if (Duration <= KDuration::zero() || Duration > MaxClientAccessTTL)
+	{
+		return false;
+	}
+
+	AccessTTL = Duration;
+
+	return true;
+
+} // ParseClientAccessTTL
+
 //-----------------------------------------------------------------------------
 /// gate an admin-only route. On success returns true and fills sUserOut.
 /// Not signed in -> 302 to /login (throws). Signed in but not admin -> 403 page.
@@ -815,6 +857,7 @@ int main(int argc, char** argv)
 		Settings.bACMEVerifyTLS       =!Options("acmenoverify          : do not verify the ACME directory's CA (test servers like Pebble)", false);
 		KString  sSessionIdle         = Options("session-idle <dur>    : sign-in session idle timeout, suffixes s/m/h/d/w (default 30m)", "30m");
 		KString  sSessionMax          = Options("session-max <dur>     : sign-in session absolute lifetime, suffixes s/m/h/d/w (default 8h)", "8h");
+		KString  sAccessTTL           = Options("access-ttl <dur>      : access token lifetime for apps without one of their own, suffixes s/m/h (default 5m)", "5m");
 		KString  sSettingsFile        = Options("settings <file>       : operator settings (JSON) with the mail relay, which the admin UI cannot change (default config.json in the config directory)", "");
 		bool     bDemo                = Options("demo                  : on an empty database, create demo users with known passwords (admin/admin123, alice/alice123) and the demo app - for local tests only", false);
 		KString  sReleaseName         = Options("release <username>    : allow the name of a deleted account for a new account again, then exit - apps that knew the deleted account take the new one for the same user", "");
@@ -1344,6 +1387,20 @@ int main(int argc, char** argv)
 		// the tokens of a new key that comes with the id of the old one
 		Config.sKid.clear();
 		Config.bSecureCookies = bTLS;
+		// the access token lifetime of the apps that have none of their own
+		{
+			auto AccessTTL = kParseDuration(sAccessTTL);
+
+			if (AccessTTL > KDuration::zero())
+			{
+				Config.AccessTTL = AccessTTL;
+			}
+			else
+			{
+				kWarning("invalid --access-ttl '{}', using {}", sAccessTTL,
+				         Config.AccessTTL.ToString(KDuration::Format::Condensed, KDuration::BaseInterval::Seconds));
+			}
+		}
 		// a GET /logout without an id_token_hint (i.e. not from a relying party acting for
 		// the signed-in user) asks the user first instead of ending the session
 		Config.sLogoutConfirmPath = "/logout/confirm";
@@ -3414,12 +3471,15 @@ int main(int argc, char** argv)
 			}
 			KDuration MaxAuthAge = sMaxAge.empty() ? KDuration::zero() : kParseDuration(sMaxAge);
 			if (MaxAuthAge.seconds().count() < 0) MaxAuthAge = KDuration::zero();
+			KDuration AccessTTL;
+			bool bAccessTTL = ParseClientAccessTTL(Q["access_ttl"], AccessTTL);
 
 			KOpenIDServer::ClientStore::Client Client;
 			Client.sClientID              = sClientID;
 			Client.bPublic                = bPublic;
 			Client.bForceLogin            = !Q["force_login"].empty();
 			Client.MaxAuthAge             = MaxAuthAge;
+			Client.AccessTTL              = AccessTTL;
 			// the URI/scope fields are free text (one per line or space separated);
 			// KSimpleSpacedWords breaks them at any whitespace, skipping empties
 			KSimpleSpacedWords Redirects  (Q["redirect_uris"]);
@@ -3441,13 +3501,15 @@ int main(int argc, char** argv)
 				{ "confidential",       Q["confidential"]       },
 				{ "require_assignment", Q["require_assignment"] },
 				{ "force_login",        Q["force_login"]        },
-				{ "max_auth_age",       Q["max_auth_age"]       }
+				{ "max_auth_age",       Q["max_auth_age"]       },
+				{ "access_ttl",         Q["access_ttl"]         }
 			};
 
 			KStringView sError;
 			if      (sClientID.empty())              sError = "Client ID is required.";
 			else if (pClients->Exists(sClientID))    sError = "A client with that ID already exists.";
 			else if (Client.RedirectURIs.empty())    sError = "At least one redirect URI is required.";
+			else if (!bAccessTTL)                    sError = "The access token lifetime has to be a duration of at most 24h, like 5m or 1h.";
 			else if (!bPublic && sSecret.empty())    sError = "A confidential client needs a secret (or mark it public).";
 
 			if (!sError.empty())
@@ -3499,6 +3561,8 @@ int main(int argc, char** argv)
 				{ "max_auth_age",       Info.Client.MaxAuthAge.IsZero() ? KString{}
 				                        // reciprocal of kParseDuration: Condensed = "1h", "30m", "8h30m"
 				                        : Info.Client.MaxAuthAge.ToString(KDuration::Format::Condensed, KDuration::BaseInterval::Seconds) },
+				{ "access_ttl",         Info.Client.AccessTTL.IsZero() ? KString{}
+				                        : Info.Client.AccessTTL.ToString(KDuration::Format::Condensed, KDuration::BaseInterval::Seconds) },
 			};
 			RenderClientEdit(HTTP, sUser, sClientID, Values);
 		});
@@ -3531,12 +3595,15 @@ int main(int argc, char** argv)
 			}
 			KDuration MaxAuthAge = sMaxAge.empty() ? KDuration::zero() : kParseDuration(sMaxAge);
 			if (MaxAuthAge.seconds().count() < 0) MaxAuthAge = KDuration::zero();
+			KDuration AccessTTL;
+			bool bAccessTTL = ParseClientAccessTTL(Q["access_ttl"], AccessTTL);
 
 			KOpenIDServer::ClientStore::Client Client;
 			Client.sClientID              = sClientID;
 			Client.bPublic                = bPublic;
 			Client.bForceLogin            = !Q["force_login"].empty();
 			Client.MaxAuthAge             = MaxAuthAge;
+			Client.AccessTTL              = AccessTTL;
 			KSimpleSpacedWords Redirects  (Q["redirect_uris"]);
 			KSimpleSpacedWords PostLogouts(Q["postlogout_uris"]);
 			KSimpleSpacedWords Scopes     (Q["scopes"]);
@@ -3554,6 +3621,7 @@ int main(int argc, char** argv)
 				{ "require_assignment", Q["require_assignment"] },
 				{ "force_login",        Q["force_login"]        },
 				{ "max_auth_age",       Q["max_auth_age"]       },
+				{ "access_ttl",         Q["access_ttl"]         },
 			};
 
 			// a confidential client must end up with a secret: either a new one was
@@ -3563,6 +3631,7 @@ int main(int argc, char** argv)
 			KStringView sError;
 			if (Client.RedirectURIs.empty())                       sError = "At least one redirect URI is required.";
 			else if (!bPublic && sSecret.empty() && !bHadSecret)   sError = "A confidential client needs a secret (or mark it public).";
+			else if (!bAccessTTL)                                  sError = "The access token lifetime has to be a duration of at most 24h, like 5m or 1h.";
 
 			if (!sError.empty())
 			{

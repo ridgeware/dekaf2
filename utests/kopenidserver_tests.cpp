@@ -113,6 +113,7 @@ struct TestClientStore : KOpenIDServer::ClientStore
 	KString   sSecretHash;                  // bcrypt of "test-secret"
 	bool      bForceLogin { false };        // re-auth policy: always prompt
 	KDuration MaxAuthAge  { KDuration::zero() }; // re-auth policy: max OP-session age
+	KDuration AccessTTL   { KDuration::zero() }; // the access token lifetime of test-client
 
 	bool Lookup(KStringView clientID, Client& Out) override
 	{
@@ -127,6 +128,7 @@ struct TestClientStore : KOpenIDServer::ClientStore
 		Out.bPublic                = false;
 		Out.bForceLogin            = bForceLogin;
 		Out.MaxAuthAge             = MaxAuthAge;
+		Out.AccessTTL              = clientID == "test-client" ? AccessTTL : KDuration::zero();
 		return true;
 	}
 };
@@ -817,6 +819,67 @@ TEST_CASE("KOpenIDServer")
 		// the old one comes back: somebody has a copy - the family dies (BCP 4.14.2)
 		CHECK ( TokenError(Drive("POST", "/token", "", RefreshBody(sRT1))) == "invalid_grant" );
 		CHECK ( TokenError(Drive("POST", "/token", "", RefreshBody(sRT2))) == "invalid_grant" );
+	}
+
+	SECTION("the access token lifetime of a client")
+	{
+		// the lifetime that a token response tells, and the one inside of the access token
+		auto CheckLifetime = [](const KJSON& jTokens, int64_t iSeconds)
+		{
+			CHECK ( kjson::GetInt(jTokens, "expires_in") == iSeconds );
+
+			auto Parts = kjson::GetStringRef(jTokens, "access_token").Split<std::vector<KString>>('.');
+			REQUIRE ( Parts.size() == 3 );
+			auto jAccess = kjson::Parse(KBase64Url::Decode(Parts[1]));
+			CHECK ( kjson::GetInt(jAccess, "exp") - kjson::GetInt(jAccess, "iat") == iSeconds );
+		};
+
+		auto RefreshBody = [](KStringView sRefreshToken, KStringView sClientID)
+		{
+			return kFormat("grant_type=refresh_token&refresh_token={}&client_id={}&client_secret=test-secret", sRefreshToken, sClientID);
+		};
+
+		// a client without a lifetime of its own gets the general one
+		auto sCode = ObtainCode();
+		REQUIRE_FALSE ( sCode.empty() );
+		auto jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(sCode))));
+		CheckLifetime(jTokens, 300);
+
+		// the lifetime of the client counts for the code exchange ..
+		pClients->AccessTTL = chrono::hours(1);
+
+		sCode = ObtainCode();
+		REQUIRE_FALSE ( sCode.empty() );
+		auto jOwn = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(sCode))));
+		CheckLifetime(jOwn, 3600);
+
+		// .. and for the refresh, also of an authorization that started with another one
+		auto jRefreshed = kjson::Parse(ResponseBody(Drive("POST", "/token", "", RefreshBody(kjson::GetStringRef(jOwn, "refresh_token"), "test-client"))));
+		CheckLifetime(jRefreshed, 3600);
+
+		jRefreshed = kjson::Parse(ResponseBody(Drive("POST", "/token", "", RefreshBody(kjson::GetStringRef(jTokens, "refresh_token"), "test-client"))));
+		CheckLifetime(jRefreshed, 3600);
+
+		// a changed lifetime counts from the next token on
+		pClients->AccessTTL = chrono::minutes(10);
+		jRefreshed = kjson::Parse(ResponseBody(Drive("POST", "/token", "", RefreshBody(kjson::GetStringRef(jRefreshed, "refresh_token"), "test-client"))));
+		CheckLifetime(jRefreshed, 600);
+
+		// the id token keeps the general lifetime
+		auto Parts = kjson::GetStringRef(jRefreshed, "id_token").Split<std::vector<KString>>('.');
+		REQUIRE ( Parts.size() == 3 );
+		auto jId = kjson::Parse(KBase64Url::Decode(Parts[1]));
+		CHECK ( kjson::GetInt(jId, "exp") - kjson::GetInt(jId, "iat") == 300 );
+
+		// and the other client the general one
+		KString sOtherQuery = sAuthorizeQuery;
+		sOtherQuery.Replace("client_id=test-client", "client_id=other-client");
+		CookieJar Cookies;
+		Cookies.Apply(Drive("GET", sOtherQuery, Cookies.Header()));
+		sCode = URLParam(FirstHeader(Drive("POST", "/login", Cookies.Header(), "username=alice&password=secret"), "Location"), "code");
+		REQUIRE_FALSE ( sCode.empty() );
+		auto jOther = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(sCode, "other-client"))));
+		CheckLifetime(jOther, 300);
 	}
 
 	SECTION("a refresh token presented by another client revokes the authorization")

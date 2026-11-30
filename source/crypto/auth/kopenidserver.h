@@ -115,7 +115,7 @@ public:
 		/// which does.
 		KString   sKid { "key-1" };
 		KDuration AuthCodeTTL    { chrono::seconds(60) }; ///< authorization code lifetime (issuance -> token exchange)
-		KDuration AccessTTL      { chrono::minutes(5)  }; ///< access_token lifetime
+		KDuration AccessTTL      { chrono::minutes(5)  }; ///< access_token lifetime, for clients without one of their own (ClientStore::Client::AccessTTL)
 		KDuration IdTokenTTL     { chrono::minutes(5)  }; ///< id_token lifetime
 		KDuration RefreshTTL     { chrono::hours(720)  }; ///< refresh_token lifetime (default 30 days)
 		/// lifetime of a whole refresh token family: every rotation issues a fresh token,
@@ -229,6 +229,9 @@ public:
 			/// carried prompt=login. Use for sensitive clients that must never be
 			/// entered via silent SSO.
 			bool                 bForceLogin { false };
+			/// The lifetime of the access tokens for this client. Zero (the default)
+			/// takes the general one, Config::AccessTTL.
+			KDuration            AccessTTL   { KDuration::zero() };
 		};
 		virtual ~ClientStore() = default;
 		/// @returns true and fills Out if sClientID is registered
@@ -458,10 +461,12 @@ private:
 	DEKAF2_PRIVATE bool        VerifyOwnJWT     (KStringView sJWT, KJSON& Payload) const;
 	/// @param sFamily the refresh token family (the authorization) the tokens belong to
 	/// @param tAbsoluteExpiry when the family ends - no refresh token is issued beyond it
+	/// @param ClientAccessTTL the access token lifetime of the client, zero for the general one
 	DEKAF2_PRIVATE KJSON       IssueTokens      (KStringView sSubject, KStringView sClientID,
 	                                             KStringView sScope, KStringView sNonce, KUnixTime tAuthTime,
 	                                             const KJSON& jClientClaims,
-	                                             KStringView sFamily, KUnixTime tAbsoluteExpiry);
+	                                             KStringView sFamily, KUnixTime tAbsoluteExpiry,
+	                                             KDuration ClientAccessTTL);
 	/// resolves and authenticates the client of a token request (RFC 6749 2.3, 3.2.1): the
 	/// identity comes from client_id or the Basic user (both, if given, have to agree), a
 	/// confidential client proves it with its secret. Fills Client on success and returns an

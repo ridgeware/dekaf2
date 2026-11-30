@@ -17,6 +17,7 @@
 #include <atomic>
 #include <future>
 #include <memory>
+#include <random>
 #include <set>
 #include <thread>
 #include <vector>
@@ -1246,6 +1247,41 @@ TEST_CASE("KWebSocketServer")
 namespace {
 
 //-----------------------------------------------------------------------------
+// text that compresses well, without being one repeated character
+KString CompressibleText(std::size_t iSize)
+//-----------------------------------------------------------------------------
+{
+	KString sText;
+	sText.reserve(iSize + 64);
+
+	for (std::size_t iLine = 0; sText.size() < iSize; ++iLine)
+	{
+		sText += kFormat("line {} of a text that the compressor likes\n", iLine);
+	}
+
+	sText.resize(iSize);
+
+	return sText;
+}
+
+//-----------------------------------------------------------------------------
+// bytes that do not compress, the same ones with every run
+KString RandomBytes(std::size_t iSize)
+//-----------------------------------------------------------------------------
+{
+	std::mt19937 Generator(4711);
+	KString sBytes;
+	sBytes.reserve(iSize);
+
+	for (std::size_t i = 0; i < iSize; ++i)
+	{
+		sBytes += static_cast<char>(Generator() & 0xff);
+	}
+
+	return sBytes;
+}
+
+//-----------------------------------------------------------------------------
 // round-trips a sequence of messages through a matched server/client permessage-deflate
 // codec pair, in both directions, verifying lossless compression across messages
 void RunPMCERoundtrip(KWebSocketPMCE::Parameters Params)
@@ -1306,6 +1342,98 @@ TEST_CASE("KWebSocketPMCE")
 		Params.iServerMaxWindowBits = 9;
 		Params.iClientMaxWindowBits = 10;
 		RunPMCERoundtrip(Params);
+	}
+
+	SECTION("a message in parts")
+	{
+		for (bool bNoContextTakeover : { false, true })
+		{
+			KWebSocketPMCE::Parameters Params;
+			Params.bEnabled                 = true;
+			Params.bClientNoContextTakeover = bNoContextTakeover;
+			Params.bServerNoContextTakeover = bNoContextTakeover;
+
+			KWebSocketPMCE Server(Params, true);
+			KWebSocketPMCE Client(Params, false);
+
+			std::vector<KString> Messages =
+			{
+				"short",
+				CompressibleText(100000),
+				RandomBytes(100000),
+				CompressibleText(5000),
+				KString(300000, 'x'),
+			};
+
+			for (std::size_t iPart : { std::size_t(1), std::size_t(100), std::size_t(4096), std::size_t(70001) })
+			{
+				for (const auto& sMessage : Messages)
+				{
+					INFO ( kFormat("parts of {}, message of {}", iPart, sMessage.size()) );
+
+					KString     sCompressed;
+					KStringView sRest { sMessage };
+					bool        bOK   { true };
+
+					while (sRest.size() > iPart)
+					{
+						bOK = Client.Compress(sRest.substr(0, iPart), sCompressed, false) && bOK;
+						sRest.remove_prefix(iPart);
+					}
+
+					CHECK ( bOK );
+					CHECK ( Client.Compress(sRest, sCompressed, true) );
+
+					KString sDecompressed;
+					CHECK ( Server.Decompress(sCompressed, sDecompressed) );
+					CHECK ( (sDecompressed == sMessage) );
+
+					// a message in one piece follows in the same context
+					KString sWhole;
+					KString sWholeDecompressed;
+					CHECK ( Client.Compress("in one piece", sWhole) );
+					CHECK ( Server.Decompress(sWhole, sWholeDecompressed) );
+					CHECK ( sWholeDecompressed == "in one piece" );
+				}
+			}
+
+			// the last part may be empty
+			KString sCompressed;
+			KString sDecompressed;
+			CHECK ( Client.Compress("all of it", sCompressed, false) );
+			CHECK ( Client.Compress("", sCompressed, true) );
+			CHECK ( Server.Decompress(sCompressed, sDecompressed) );
+			CHECK ( sDecompressed == "all of it" );
+		}
+	}
+
+	SECTION("a message in parts that is not completed")
+	{
+		KWebSocketPMCE::Parameters Params;
+		Params.bEnabled = true;
+
+		KWebSocketPMCE Server(Params, true);
+		KWebSocketPMCE Client(Params, false);
+
+		// a first message, to have a context
+		KString sCompressed;
+		KString sDecompressed;
+		CHECK ( Client.Compress(CompressibleText(5000), sCompressed) );
+		CHECK ( Server.Decompress(sCompressed, sDecompressed) );
+
+		// the compressor takes a part of a message and has no output for it
+		KString sLost;
+		CHECK ( Client.Compress("this part never reaches the peer", sLost, false) );
+		CHECK ( sLost.empty() );
+
+		Client.ResetCompressor();
+
+		// the next message is not preceded by it
+		sCompressed.clear();
+		sDecompressed.clear();
+		CHECK ( Client.Compress("the next message", sCompressed) );
+		CHECK ( Server.Decompress(sCompressed, sDecompressed) );
+		CHECK ( sDecompressed == "the next message" );
 	}
 
 	SECTION("actually compresses repetitive data")
@@ -2126,6 +2254,89 @@ TEST_CASE("KWebSocketClient stream write")
 	}
 }
 
+TEST_CASE("KWebSocketClient stream write with permessage-deflate")
+{
+	KREST::Options Options;
+	Options.Type                     = KREST::HTTP;
+	Options.iPort                    = 7707;
+	Options.Timeout                  = chrono::seconds(5);
+	Options.bBlocking                = false;
+	Options.bCreateEphemeralCert     = false;
+	Options.WebSocketDeflate.bEnable = true;
+
+	std::atomic<int> iCompressed   { 0 };
+	std::atomic<int> iUncompressed { 0 };
+
+	// echoes every message, and counts how they came in
+	KRESTRoutes Routes;
+	Routes.AddRoute({ KHTTPMethod::GET, { KRESTRoute::Options::WEBSOCKET }, "/ws", [&](KRESTServer& http)
+	{
+		http.SetWebSocketHandler([&](KWebSocket& WebSocket)
+		{
+			if (WebSocket.GetFrame().IsCompressed())
+			{
+				++iCompressed;
+			}
+			else
+			{
+				++iUncompressed;
+			}
+
+			WebSocket.Write(WebSocket.GetFrame().GetPayload(), false);
+		});
+	}});
+
+	KREST Server;
+	REQUIRE ( Server.Execute(Options, Routes) );
+
+	// a message of the client and its echo, which comes as one message
+	auto Echo = [](KWebSocketClient& Client, const KString& sMessage, bool bFromStream) -> KString
+	{
+		KInStringStream Payload(sMessage);
+		bool bWritten = bFromStream ? Client.Write(Payload) : Client.Write(sMessage);
+		CHECK ( bWritten );
+
+		KStringRef sReply;
+		Client.Read(sReply);
+		return sReply;
+	};
+
+	SECTION("negotiated")
+	{
+		KWebSocketClient Client(KURL("ws://localhost:7707/ws"), KHTTPStreamOptions{});
+		Client.SetTimeout(chrono::seconds(5));
+		Client.SetPerMessageDeflate(true);
+		REQUIRE ( Client.Connect() );
+
+		// streams and strings take turns in one compression context
+		auto sText   = CompressibleText(1000000);
+		auto sRandom = RandomBytes(200000);
+
+		CHECK ( (Echo(Client, sText         , true ) == sText         ) );
+		CHECK ( (Echo(Client, "a string"    , false) == "a string"    ) );
+		CHECK ( (Echo(Client, "short stream", true ) == "short stream") );
+		CHECK ( (Echo(Client, sRandom       , true ) == sRandom       ) );
+		CHECK ( (Echo(Client, sText         , false) == sText         ) );
+		CHECK ( (Echo(Client, sText         , true ) == sText         ) );
+
+		CHECK ( iCompressed   == 6 );
+		CHECK ( iUncompressed == 0 );
+	}
+
+	SECTION("not negotiated")
+	{
+		KWebSocketClient Client(KURL("ws://localhost:7707/ws"), KHTTPStreamOptions{});
+		Client.SetTimeout(chrono::seconds(5));
+		REQUIRE ( Client.Connect() );
+
+		auto sText = CompressibleText(100000);
+		CHECK ( (Echo(Client, sText, true) == sText) );
+
+		CHECK ( iCompressed   == 0 );
+		CHECK ( iUncompressed == 1 );
+	}
+}
+
 TEST_CASE("KWebSocket::Frame stream write")
 {
 	// a buffer that fails after a count of bytes, without telling the end of the stream
@@ -2152,7 +2363,8 @@ TEST_CASE("KWebSocket::Frame stream write")
 	};
 
 	// the frames of sWire: one character for each, T for a text frame, C for a
-	// continuation, lower case without FIN, followed by the size of the payload
+	// continuation, lower case without FIN, followed by a * if RSV1 is set and by
+	// the size of the payload
 	auto Frames = [](KStringView sWire) -> KString
 	{
 		KString sFrames;
@@ -2172,7 +2384,7 @@ TEST_CASE("KWebSocket::Frame stream write")
 
 			bool bContinuation = Header.Type() == KWebSocket::FrameHeader::Continuation;
 			auto chType        = Header.Finished() ? (bContinuation ? 'C' : 'T') : (bContinuation ? 'c' : 't');
-			sFrames += kFormat("{}{} ", chType, sPayload.size());
+			sFrames += kFormat("{}{}{} ", chType, Header.GetRSV1() ? "*" : "", sPayload.size());
 		}
 
 		return sFrames;
@@ -2256,5 +2468,137 @@ TEST_CASE("KWebSocket::Frame stream write")
 
 		CHECK ( Frame.Write(oss, false, Payload, false) == false );
 		CHECK ( sWire.empty() );
+	}
+
+	SECTION("compressed with permessage-deflate")
+	{
+		KWebSocketPMCE::Parameters Params;
+		Params.bEnabled = true;
+
+		KWebSocketPMCE Server(Params, true);
+		KWebSocketPMCE Client(Params, false);
+
+		std::vector<KString> Messages =
+		{
+			"short",
+			KString(KDefaultCopyBufSize, 'x'),
+			CompressibleText(5000),
+			CompressibleText(1000000),
+			RandomBytes(300000),
+			"short again",
+		};
+
+		for (const auto& sMessage : Messages)
+		{
+			INFO ( kFormat("message of {}", sMessage.size()) );
+
+			KInStringStream Payload(sMessage);
+			KString sWire;
+			KOutStringStream oss(sWire);
+			KWebSocket::Frame Frame;
+
+			CHECK ( Frame.Write(oss, true, Payload, false, npos, Client) );
+
+			// the first frame is a text frame with RSV1, the others are continuations
+			// without, the last one has FIN, and none is empty but the last
+			auto sFrames = Frames(sWire);
+			sFrames.TrimRight();
+			auto Parts   = sFrames.Split(" ");
+			REQUIRE ( Parts.empty() == false );
+
+			for (std::size_t i = 0; i < Parts.size(); ++i)
+			{
+				INFO ( Parts[i] );
+				bool bLast = i + 1 == Parts.size();
+
+				if (i == 0)
+				{
+					CHECK ( Parts[i].starts_with(bLast ? "T*" : "t*") );
+				}
+				else
+				{
+					CHECK ( Parts[i].starts_with(bLast ? 'C' : 'c') );
+					CHECK ( Parts[i].contains('*') == false );
+				}
+
+				if (!bLast)
+				{
+					CHECK ( Parts[i] != "t*0" );
+					CHECK ( Parts[i] != "c0"  );
+				}
+			}
+
+			// the peer reads it as one message
+			KInStringStream iss(sWire);
+			KString sReplies;
+			KOutStringStream Replies(sReplies);
+			KWebSocket::Frame RxFrame;
+			CHECK ( RxFrame.Read(iss, Replies, false) );
+			CHECK ( RxFrame.IsCompressed() );
+
+			KString sDecompressed;
+			CHECK ( Server.Decompress(RxFrame.GetPayload(), sDecompressed) );
+			CHECK ( (sDecompressed == sMessage) );
+		}
+
+		// text that compresses takes fewer bytes on the wire
+		KString sText = CompressibleText(1000000);
+		KInStringStream Payload(sText);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+		CHECK ( Frame.Write(oss, true, Payload, false, npos, Client) );
+		CHECK ( sWire.size() < sText.size() / 4 );
+	}
+
+	SECTION("compressed, a stream without content")
+	{
+		KWebSocketPMCE::Parameters Params;
+		Params.bEnabled = true;
+		KWebSocketPMCE Client(Params, false);
+
+		KString sEmpty;
+		KInStringStream Payload(sEmpty);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+
+		CHECK ( Frame.Write(oss, true, Payload, false, npos, Client) );
+		CHECK ( sWire.empty() );
+	}
+
+	SECTION("compressed, a stream that fails")
+	{
+		KWebSocketPMCE::Parameters Params;
+		Params.bEnabled = true;
+
+		KWebSocketPMCE Server(Params, true);
+		KWebSocketPMCE Client(Params, false);
+
+		// the compressor takes the first fragment without output, then the stream fails
+		FailingBuf Buf(KDefaultCopyBufSize);
+		std::istream Stream(&Buf);
+		KInStream Payload(Stream);
+		KString sWire;
+		KOutStringStream oss(sWire);
+		KWebSocket::Frame Frame;
+
+		CHECK ( Frame.Write(oss, true, Payload, false, npos, Client) == false );
+		CHECK ( sWire.empty() );
+
+		// the next message does not start with what the compressor took
+		KString sNext = "the next message";
+		KInStringStream Next(sNext);
+		CHECK ( Frame.Write(oss, true, Next, false, npos, Client) );
+
+		KInStringStream iss(sWire);
+		KString sReplies;
+		KOutStringStream Replies(sReplies);
+		KWebSocket::Frame RxFrame;
+		CHECK ( RxFrame.Read(iss, Replies, false) );
+
+		KString sDecompressed;
+		CHECK ( Server.Decompress(RxFrame.GetPayload(), sDecompressed) );
+		CHECK ( sDecompressed == sNext );
 	}
 }

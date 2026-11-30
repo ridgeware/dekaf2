@@ -125,7 +125,7 @@ public:
 	// the web socket abstraction for reading and writing
 
 	/// Write one message from a stream, in one or more frames with continuation. A stream
-	/// without content sends nothing.
+	/// without content sends nothing. With permessage-deflate the message is compressed.
 	/// @param stream the stream to read the message from
 	/// @param len the count of bytes to write, or npos to write until the stream ends
 	/// @returns false without a connection, if the stream cannot be read, or if the write

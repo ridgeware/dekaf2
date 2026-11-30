@@ -290,6 +290,12 @@ bool KWebSocketClient::Write(KInStream& stream, std::size_t len)
 
 	class KWebSocket::Frame OutFrame;
 
+	if (m_PMCE)
+	{
+		// transparently compress, the frames take the output of the compressor as it comes
+		return OutFrame.Write(Request.UnfilteredStream(), true, stream, m_bIsBinary, len, *m_PMCE);
+	}
+
 	return OutFrame.Write(Request.UnfilteredStream(), true, stream, m_bIsBinary, len);
 
 } // Write

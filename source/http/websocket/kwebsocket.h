@@ -136,9 +136,17 @@ public:
 	KWebSocketPMCE& operator=(const KWebSocketPMCE&) = delete;
 
 	/// compress one full message - the returned bytes are the raw-deflate output with the trailing
-	/// empty block (0x00 0x00 0xFF 0xFF) removed, ready to put into a frame with RSV1 set
+	/// empty block (0x00 0x00 0xFF 0xFF) removed, ready to put into a frame with RSV1 set.
+	/// A message may also be compressed in parts, for the frames of a fragmented message.
+	/// @param sInput the message, or the next part of it
+	/// @param sOutput the compressed bytes are appended. For a part that is not the last one this
+	/// may be nothing: the compressor collects input before it has output.
+	/// @param bLast false if more parts of the same message follow
 	/// @returns false on a zlib error
-	bool Compress  (KStringView sInput, KStringRef& sOutput);
+	bool Compress  (KStringView sInput, KStringRef& sOutput, bool bLast = true);
+	/// drop the state of the compressor, after a message that was compressed in parts and
+	/// was not completed
+	void ResetCompressor();
 	/// decompress one full message (the reassembled payload of a frame that had RSV1 set)
 	/// @returns false on a zlib error
 	bool Decompress(KStringView sInput, KStringRef& sOutput);
@@ -391,6 +399,9 @@ public:
 		/// A stream without content writes nothing. Returns false if the stream cannot be read
 		/// or the write failed, which may leave a message that lacks its last frame.
 		bool           Write      (KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len = npos);
+		/// as above, with a payload that is compressed with permessage-deflate: the frames take the
+		/// output of the compressor as it comes, the first one has RSV1 set
+		bool           Write      (KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len, KWebSocketPMCE& PMCE);
 		/// creates mask key and masks payload - call only as a websocket client
 		void           Mask       ();
 		/// if the frame was announced as masked, unmasks it and clears the mask flag
@@ -448,6 +459,8 @@ public:
 
 		bool           DecodeAndSplitPreamble(KStringView sBuffer);
 		bool           ReadPreambleFromStream(KInStream& InStream);
+		// writes a message from a stream - PMCE is null for a message that is not compressed
+		bool           WriteFromStream(KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len, KWebSocketPMCE* PMCE);
 
 		void           UnMask     (KStringRef& sBuffer);
 

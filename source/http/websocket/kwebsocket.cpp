@@ -126,10 +126,14 @@ KWebSocketPMCE::~KWebSocketPMCE()
 } // dtor
 
 //-----------------------------------------------------------------------------
-bool KWebSocketPMCE::Compress(KStringView sInput, KStringRef& sOutput)
+bool KWebSocketPMCE::Compress(KStringView sInput, KStringRef& sOutput, bool bLast)
 //-----------------------------------------------------------------------------
 {
 	auto& strm = m_pImpl->Deflate;
+
+	// a part of a message that is not the last one leaves it to the compressor when to
+	// emit output, the last part flushes all of it
+	auto iFlush = bLast ? Z_SYNC_FLUSH : Z_NO_FLUSH;
 
 	strm.next_in  = reinterpret_cast<Bytef*>(const_cast<char*>(sInput.data()));
 	strm.avail_in = static_cast<uInt>(sInput.size());
@@ -141,7 +145,7 @@ bool KWebSocketPMCE::Compress(KStringView sInput, KStringRef& sOutput)
 		strm.next_out  = reinterpret_cast<Bytef*>(Buffer.data());
 		strm.avail_out = static_cast<uInt>(Buffer.size());
 
-		auto iResult = deflate(&strm, Z_SYNC_FLUSH);
+		auto iResult = deflate(&strm, iFlush);
 
 		if (iResult != Z_OK && iResult != Z_BUF_ERROR)
 		{
@@ -152,6 +156,11 @@ bool KWebSocketPMCE::Compress(KStringView sInput, KStringRef& sOutput)
 		sOutput.append(Buffer.data(), Buffer.size() - strm.avail_out);
 	}
 	while (strm.avail_out == 0);
+
+	if (!bLast)
+	{
+		return true;
+	}
 
 	// a Z_SYNC_FLUSH ends in the 4 byte empty block (0x00 0x00 0xFF 0xFF) - strip it (RFC 7692).
 	// For an empty message zlib emits nothing at all; then the stripped result is empty and the
@@ -177,6 +186,16 @@ bool KWebSocketPMCE::Compress(KStringView sInput, KStringRef& sOutput)
 	return true;
 
 } // Compress
+
+//-----------------------------------------------------------------------------
+void KWebSocketPMCE::ResetCompressor()
+//-----------------------------------------------------------------------------
+{
+	// The peer keeps its window, and blocks that do not refer to it are valid input:
+	// this is what a compressor without context takeover sends with every message.
+	deflateReset(&m_pImpl->Deflate);
+
+} // ResetCompressor
 
 //-----------------------------------------------------------------------------
 bool KWebSocketPMCE::Decompress(KStringView sInput, KStringRef& sOutput)
@@ -975,8 +994,30 @@ bool KWebSocket::Frame::ReadPreambleFromStream(KInStream& InStream)
 bool KWebSocket::Frame::Write(KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len)
 //-----------------------------------------------------------------------------
 {
+	return WriteFromStream(OutStream, bMaskTx, Payload, bIsBinary, len, nullptr);
+
+} // Write
+
+//-----------------------------------------------------------------------------
+bool KWebSocket::Frame::Write(KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len, KWebSocketPMCE& PMCE)
+//-----------------------------------------------------------------------------
+{
+	return WriteFromStream(OutStream, bMaskTx, Payload, bIsBinary, len, &PMCE);
+
+} // Write
+
+//-----------------------------------------------------------------------------
+bool KWebSocket::Frame::WriteFromStream(KOutStream& OutStream, bool bMaskTx, KInStream& Payload, bool bIsBinary, std::size_t len, KWebSocketPMCE* PMCE)
+//-----------------------------------------------------------------------------
+{
 	bool bIsLast   = { false };
 	bool bIsFirst  = {  true };
+	// the stream had content
+	bool bHaveInput  { false };
+	// the compressor took a part of the message
+	bool bCompressed { false };
+	// the fragment as read from the stream, if it gets compressed
+	KString sUncompressed;
 
 	if (Payload.istream().fail())
 	{
@@ -984,34 +1025,71 @@ bool KWebSocket::Frame::Write(KOutStream& OutStream, bool bMaskTx, KInStream& Pa
 		return false;
 	}
 
+	// ends a failed write: the compressor has to forget the part of the message that it
+	// took, else its output would start the next message
+	auto Fail = [this, PMCE, &bCompressed]() -> bool
+	{
+		m_sPayload.clear();
+
+		if (bCompressed)
+		{
+			PMCE->ResetCompressor();
+		}
+
+		return false;
+	};
+
 	for (;!bIsLast;)
 	{
 		auto iFragment = std::min(len, KDefaultCopyBufSize);
-		auto iRead = Payload.Read(m_sPayload, iFragment);
+		auto iRead = Payload.Read(PMCE ? sUncompressed : m_sPayload, iFragment);
 
 		if (iRead < iFragment && !Payload.istream().eof())
 		{
 			// this is not the end of the stream, but a failed read - which would
 			// neither count len down nor end the loop
 			kDebug(1, "cannot read from the payload stream");
-			m_sPayload.clear();
-			return false;
+			return Fail();
 		}
 
-		if (bIsFirst && !iRead)
+		if (!bHaveInput && !iRead)
 		{
 			// no payload, no message
 			return true;
 		}
 
+		bHaveInput = true;
 		SetPayloadLen(iRead);
 		len -= iRead;
 		bIsLast = len == 0 || Payload.istream().eof();
+
+		if (PMCE)
+		{
+			bCompressed = true;
+
+			if (!PMCE->Compress(sUncompressed, m_sPayload, bIsLast))
+			{
+				return Fail();
+			}
+
+			sUncompressed.clear();
+
+			if (m_sPayload.empty() && !bIsLast)
+			{
+				// the compressor has no output yet
+				continue;
+			}
+
+			SetPayloadLen(m_sPayload.size());
+			// only the first frame of a compressed message is marked (RFC 7692 6.1)
+			SetRSV1(bIsFirst);
+		}
+
 		SetOpcodeAndFin(bIsBinary, !bIsFirst, bIsLast);
 
 		if (!Write(OutStream, bMaskTx))
 		{
-			return false;
+			return Fail();
 		}
 
 		m_sPayload.clear();
@@ -1020,7 +1098,7 @@ bool KWebSocket::Frame::Write(KOutStream& OutStream, bool bMaskTx, KInStream& Pa
 
 	return true;
 
-} // Write
+} // WriteFromStream
 
 //-----------------------------------------------------------------------------
 bool KWebSocket::Frame::Read(KInStream& InStream, KOutStream& OutStream, bool bMaskTx, bool bRequireMasking)

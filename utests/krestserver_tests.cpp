@@ -1663,6 +1663,238 @@ x-klog: -level 1
 		CHECK ( sResponse.starts_with("http/1.1 200") );
 		CHECK ( sResponse.contains("content-encoding: gzip\r\n") );
 		CHECK ( sResponse.contains("vary: accept-encoding\r\n") );
+
+		// with an If-Range header the range counts only if the file is not newer
+		sResponse = Request("GET", "Range: bytes=0-9\r\nIf-Range: Fri, 01 Jan 2100 00:00:00 GMT\r\n").ToLowerASCII();
+		CHECK ( sResponse.starts_with("http/1.1 206") );
+		CHECK ( sResponse.contains("content-range: bytes 0-9/3000\r\n") );
+
+		sResponse = Request("GET", "Range: bytes=0-9\r\nIf-Range: Sat, 01 Jan 2000 00:00:00 GMT\r\n").ToLowerASCII();
+		CHECK ( sResponse.starts_with("http/1.1 200") );
+		CHECK ( sResponse.contains("content-length: 3000\r\n") );
+		CHECK_FALSE ( sResponse.contains("content-range:") );
+
+		// the web server sends no entity tag, an If-Range with one cannot match
+		sResponse = Request("GET", "Range: bytes=0-9\r\nIf-Range: \"abc\"\r\n").ToLowerASCII();
+		CHECK ( sResponse.starts_with("http/1.1 200") );
+		CHECK_FALSE ( sResponse.contains("content-range:") );
+
+		// the ranges are checked before the If-Range header
+		sResponse = Request("GET", "Range: bytes=x-\r\nIf-Range: Sat, 01 Jan 2000 00:00:00 GMT\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 416") );
+	}
+
+	SECTION("SetFileToOutput with ranges")
+	{
+		KTempDir TempDir;
+
+		auto sFile = kFormat("{}/data.txt", TempDir.Name());
+
+		constexpr std::size_t iFileSize = 3000;
+
+		KString sContent;
+
+		for (std::size_t i = 0; i < iFileSize; ++i)
+		{
+			sContent += static_cast<char>('a' + (i * 7 + i / 26) % 26);
+		}
+
+		REQUIRE ( kWriteFile(sFile, sContent) );
+
+		KRESTServer::Options Options;
+		KRESTRoutes Routes;
+
+		Routes.AddRoute("/ranges").Any([&](KRESTServer& HTTP)
+		{
+			HTTP.Response.Headers.Set(KHTTPHeader::CONTENT_TYPE, KMIME::TEXT_UTF8);
+			// throws for ranges that are not valid
+			auto bSet = HTTP.SetFileToOutput(sFile, true, false, true);
+			CHECK ( bSet );
+		});
+
+		// without the parameter the Range header is not looked at
+		Routes.AddRoute("/whole").Get([&](KRESTServer& HTTP)
+		{
+			HTTP.Response.Headers.Set(KHTTPHeader::CONTENT_TYPE, KMIME::TEXT_UTF8);
+			CHECK ( HTTP.SetFileToOutput(sFile) );
+		});
+
+		// a route that tells validators, and that tells what the response became
+		Routes.AddRoute("/tagged").Get([&](KRESTServer& HTTP)
+		{
+			HTTP.Response.Headers.Set(KHTTPHeader::CONTENT_TYPE , KMIME::TEXT_UTF8);
+			HTTP.Response.Headers.Set(KHTTPHeader::ETAG         , "\"v1\"");
+			HTTP.Response.Headers.Set(KHTTPHeader::LAST_MODIFIED, "Sun, 01 Nov 2026 12:00:00 GMT");
+			// throws for ranges that are not valid
+			auto bSet = HTTP.SetFileToOutput(sFile, true, false, true);
+			CHECK ( bSet );
+			HTTP.Response.Headers.Set("x-partial", HTTP.Response.GetStatusCode() == KHTTPError::H2xx_PARTIAL_CONTENT ? "yes" : "no");
+		});
+
+		Routes.AddRoute("/missing").Get([&](KRESTServer& HTTP)
+		{
+			CHECK_FALSE ( HTTP.SetFileToOutput(kFormat("{}/missing.txt", TempDir.Name()), true, false, true) );
+			HTTP.Response.Headers.Set("x-status", KString::to_string(HTTP.Response.GetStatusCode()));
+		});
+
+		auto Request = [&](KStringView sMethod, KStringView sPath, KStringView sHeaders)
+		{
+			return RunRequest(kFormat("{} {} HTTP/1.1\r\nHost: localhost\r\n{}\r\n", sMethod, sPath, sHeaders), Routes, Options);
+		};
+
+		// the body of a response
+		auto Body = [](KStringView sResponse) -> KStringView
+		{
+			auto iPos = sResponse.find("\r\n\r\n");
+			return iPos == KStringView::npos ? KStringView{} : sResponse.substr(iPos + 4);
+		};
+
+		struct Part
+		{
+			KStringView sRange;
+			std::size_t iStart;
+			std::size_t iEnd;
+		};
+
+		static constexpr std::array<Part, 8> Parts
+		{{
+			{ "bytes=0-"        ,    0, 2999 },
+			{ "bytes=100-"      ,  100, 2999 },   // the rest from a byte on
+			{ "bytes=-1"        , 2999, 2999 },   // the last byte
+			{ "bytes=0-0"       ,    0,    0 },   // the first byte
+			{ "bytes=1000-1999" , 1000, 1999 },   // a range in the middle
+			{ "bytes=2990-9999" , 2990, 2999 },   // an end behind the end of the file
+			{ "bytes=-5000"     ,    0, 2999 },   // more than the file has
+			{ "bytes=10-19,30-39",  10,   19 },   // one range per request
+		}};
+
+		for (const auto& Part : Parts)
+		{
+			INFO ( Part.sRange );
+			auto sResponse = Request("GET", "/ranges", kFormat("Range: {}\r\n", Part.sRange));
+			auto sLower    = sResponse.ToLowerASCII();
+			auto iSize     = Part.iEnd - Part.iStart + 1;
+			CHECK ( sResponse.starts_with("HTTP/1.1 206") );
+			CHECK ( sLower.contains(kFormat("content-range: bytes {}-{}/{}\r\n", Part.iStart, Part.iEnd, iFileSize)) );
+			CHECK ( sLower.contains(kFormat("content-length: {}\r\n", iSize)) );
+			CHECK ( sLower.contains("accept-ranges: bytes\r\n") );
+			CHECK ( Body(sResponse) == sContent.ToView(Part.iStart, iSize) );
+		}
+
+		// without a Range header the whole file, and the header that tells of ranges
+		auto sResponse = Request("GET", "/ranges", "");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK ( sResponse.ToLowerASCII().contains("content-length: 3000\r\n") );
+		CHECK ( sResponse.ToLowerASCII().contains("accept-ranges: bytes\r\n") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-range:") );
+		CHECK ( Body(sResponse) == sContent );
+
+		// a range that the file cannot satisfy, and ranges that are not valid
+		for (KStringView sRange : { "bytes=3000-", "bytes=5000-6000", "bytes=-0", "bytes=x-", "bytes=12abc-", "bytes=5-3", "bytes=1-2,x-" })
+		{
+			INFO ( sRange );
+			sResponse = Request("GET", "/ranges", kFormat("Range: {}\r\n", sRange));
+			CHECK ( sResponse.starts_with("HTTP/1.1 416") );
+			CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-range: bytes 0-") );
+			CHECK_FALSE ( sResponse.contains(sContent.ToView(0, 100)) );
+		}
+
+		// a range unit that is not understood is ignored
+		sResponse = Request("GET", "/ranges", "Range: octets=1-2\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK ( Body(sResponse) == sContent );
+
+		// ranges are defined for GET only
+		sResponse = Request("HEAD", "/ranges", "Range: bytes=0-9\r\n").ToLowerASCII();
+		CHECK ( sResponse.starts_with("http/1.1 200") );
+		CHECK ( sResponse.contains("content-length: 3000\r\n") );
+		CHECK ( sResponse.contains("accept-ranges: bytes\r\n") );
+		CHECK_FALSE ( sResponse.contains("content-range:") );
+		CHECK ( sResponse.ends_with("\r\n\r\n") );
+
+		sResponse = Request("POST", "/ranges", "Range: bytes=0-9\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-range:") );
+		CHECK ( Body(sResponse) == sContent );
+
+		// a partial response is not compressed, the whole file is
+		sResponse = Request("GET", "/ranges", "Range: bytes=10-19\r\nAccept-Encoding: gzip, deflate\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 206") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-encoding:") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("transfer-encoding:") );
+		CHECK ( Body(sResponse) == sContent.ToView(10, 10) );
+
+		sResponse = Request("GET", "/ranges", "Accept-Encoding: gzip\r\n").ToLowerASCII();
+		CHECK ( sResponse.starts_with("http/1.1 200") );
+		CHECK ( sResponse.contains("content-encoding: gzip\r\n") );
+
+		// without the parameter: no ranges, and no new response header
+		sResponse = Request("GET", "/whole", "Range: bytes=10-19\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("accept-ranges:") );
+		CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-range:") );
+		CHECK ( Body(sResponse) == sContent );
+
+		// a file that does not exist changes nothing in the response
+		sResponse = Request("GET", "/missing", "Range: bytes=10-19\r\n").ToLowerASCII();
+		CHECK ( sResponse.contains("x-status: 200\r\n") );
+		CHECK_FALSE ( sResponse.contains("accept-ranges:") );
+		CHECK_FALSE ( sResponse.contains("content-range:") );
+
+		// If-Range: a response without validators is the whole file
+		sResponse = Request("GET", "/ranges", "Range: bytes=10-19\r\nIf-Range: \"v1\"\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK ( Body(sResponse) == sContent );
+
+		sResponse = Request("GET", "/ranges", "Range: bytes=10-19\r\nIf-Range: Fri, 01 Jan 2100 00:00:00 GMT\r\n");
+		CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+		CHECK ( Body(sResponse) == sContent );
+
+		struct Condition
+		{
+			KStringView sIfRange;
+			bool        bPartial;
+		};
+
+		static constexpr std::array<Condition, 9> Conditions
+		{{
+			{ "\"v1\""                       , true  },   // the entity tag of the response
+			{ "\"v2\""                       , false },   // another one
+			{ "W/\"v1\""                     , false },   // a weak one never matches
+			{ "v1"                           , false },   // not an entity tag, not a time
+			{ "Sun, 01 Nov 2026 12:00:00 GMT", true  },   // the time of the response
+			{ "Sun, 01 Nov 2026 12:00:01 GMT", true  },   // a later one
+			{ "Sun, 01 Nov 2026 11:59:59 GMT", false },   // an earlier one
+			{ "yesterday"                    , false },
+			{ ""                             , true  },   // no If-Range header
+		}};
+
+		for (const auto& Condition : Conditions)
+		{
+			INFO ( Condition.sIfRange );
+			auto sHeaders = KString("Range: bytes=10-19\r\n");
+
+			if (!Condition.sIfRange.empty())
+			{
+				sHeaders += kFormat("If-Range: {}\r\n", Condition.sIfRange);
+			}
+
+			sResponse = Request("GET", "/tagged", sHeaders);
+
+			if (Condition.bPartial)
+			{
+				CHECK ( sResponse.starts_with("HTTP/1.1 206") );
+				CHECK ( sResponse.ToLowerASCII().contains("x-partial: yes\r\n") );
+				CHECK ( Body(sResponse) == sContent.ToView(10, 10) );
+			}
+			else
+			{
+				CHECK ( sResponse.starts_with("HTTP/1.1 200") );
+				CHECK ( sResponse.ToLowerASCII().contains("x-partial: no\r\n") );
+				CHECK_FALSE ( sResponse.ToLowerASCII().contains("content-range:") );
+				CHECK ( Body(sResponse) == sContent );
+			}
+		}
 	}
 
 	SECTION("web server: compression cache")

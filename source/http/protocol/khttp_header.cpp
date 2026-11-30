@@ -828,6 +828,53 @@ std::vector<KHTTPHeader::Range> KHTTPHeaders::GetRanges(uint64_t iResourceSize) 
 } // GetRanges
 
 //-----------------------------------------------------------------------------
+std::vector<KHTTPHeader::Range> KHTTPHeaders::GetRequestedRanges(uint64_t iResourceSize, KUnixTime tLastModified, KStringView sETag) const
+//-----------------------------------------------------------------------------
+{
+	// a malformed or unsatisfiable Range header is a 416, not a partial response
+	auto Ranges = KHTTPHeader::GetRanges(Headers.Get(KHTTPHeader::RANGE), iResourceSize, true);
+
+	if (Ranges.empty())
+	{
+		return Ranges;
+	}
+
+	// With an If-Range header the ranges count only if the client has the current
+	// version of the resource, else the response is the whole resource.
+	const auto& sIfRange = Headers.Get(KHTTPHeader::IF_RANGE);
+
+	if (sIfRange.empty())
+	{
+		return Ranges;
+	}
+
+	if (sIfRange.starts_with('"') || sIfRange.starts_with("W/"))
+	{
+		// An entity tag: it has to be the one of the response, and a weak one never
+		// matches here (RFC 9110 13.1.5).
+		if (sIfRange.starts_with('"') && sIfRange == sETag)
+		{
+			return Ranges;
+		}
+	}
+	else
+	{
+		// a time: the resource is not newer
+		auto tIfRange = kParseHTTPTimestamp(sIfRange);
+
+		if (tIfRange.ok() && tLastModified.ok() && tLastModified <= tIfRange)
+		{
+			return Ranges;
+		}
+	}
+
+	kDebug(2, "If-Range does not match, sending the whole resource: {}", sIfRange);
+
+	return {};
+
+} // GetRequestedRanges
+
+//-----------------------------------------------------------------------------
 void KHTTPHeaders::AddVary(const KHTTPHeader& Header)
 //-----------------------------------------------------------------------------
 {

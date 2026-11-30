@@ -1615,7 +1615,7 @@ bool KRESTServer::SetStreamToOutput(std::unique_ptr<KInStream> Stream, std::size
 } // SetStreamToOutput
 
 //-----------------------------------------------------------------------------
-bool KRESTServer::SetFileToOutput(KStringViewZ sFile, bool bAllowCompression, bool bCheckMIMEType)
+bool KRESTServer::SetFileToOutput(KStringViewZ sFile, bool bAllowCompression, bool bCheckMIMEType, bool bAllowRanges)
 //-----------------------------------------------------------------------------
 {
 	auto iContentLength = kFileSize(sFile);
@@ -1626,13 +1626,59 @@ bool KRESTServer::SetFileToOutput(KStringViewZ sFile, bool bAllowCompression, bo
 		return false;
 	}
 
+	std::vector<KHTTPHeader::Range> Ranges;
+
+	// Range requests are only defined for GET (RFC 9110 14.2), every other method
+	// ignores the Range header.
+	if (bAllowRanges && Request.Method == KHTTPMethod::GET)
+	{
+		// throws for ranges that are not valid or that the file cannot satisfy
+		Ranges = Request.GetRequestedRanges(iContentLength,
+		                                    KHTTPHeader::StringToDate(Response.Headers.Get(KHTTPHeader::LAST_MODIFIED)),
+		                                    Response.Headers.Get(KHTTPHeader::ETAG));
+	}
+
+	kDebug(2, "open file: {}", sFile);
+	auto File = std::make_unique<KInFile>(sFile);
+
+	if (!Ranges.empty())
+	{
+		// one range per request, as in KWebServer
+		const auto& Range = Ranges.front();
+
+		if (!File->SetReadPosition(Range.GetStart()))
+		{
+			kDebug(1, "cannot read from position {}: {}", Range.GetStart(), sFile);
+			return false;
+		}
+
+		// a partial response is not compressed: its Content-Range counts the bytes
+		// of the uncompressed file
+		if (!SetStreamToOutput(std::move(File), Range.GetSize(), false))
+		{
+			return false;
+		}
+
+		Response.Headers.Set(KHTTPHeader::CONTENT_RANGE, kFormat("bytes {}-{}/{}", Range.GetStart(), Range.GetEnd(), iContentLength));
+		SetStatus(KHTTPError::H2xx_PARTIAL_CONTENT);
+	}
+	else if (!SetStreamToOutput(std::move(File), iContentLength, bAllowCompression))
+	{
+		return false;
+	}
+
 	if (bCheckMIMEType)
 	{
 		Response.Headers.Set(KHTTPHeader::CONTENT_TYPE, KMIME::CreateByExtension(sFile).Serialize());
 	}
 
-	kDebug(2, "open file: {}", sFile);
-	return SetStreamToOutput(std::make_unique<KInFile>(sFile), iContentLength, bAllowCompression);
+	if (bAllowRanges)
+	{
+		// announce that parts of this file can be requested
+		Response.Headers.Set(KHTTPHeader::ACCEPT_RANGES, "bytes");
+	}
+
+	return true;
 
 } // SetFileToOutput
 

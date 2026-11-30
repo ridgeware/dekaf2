@@ -385,8 +385,9 @@ public:
 	/// @param sFile the filename of the file to output
 	/// @param bAllowCompression set to false to suppress transfer compression for this response (e.g. for already-compressed formats like DMG, ZIP, …)
 	/// @param bCheckMIMEType if true, derive the Content-Type from the file extension via KMIME::ByExtension() and set it on the response, overriding the default application/json. Leave false (the default) when the caller sets the Content-Type explicitly or when the webserver catch-all has already done so, to avoid a redundant MIME lookup.
+	/// @param bAllowRanges if true, announce with the header Accept-Ranges that parts of the file can be requested, and answer the Range header of a GET request with the first requested range: status 206, a Content-Range header, and no transfer compression. Throws a KHTTPError with status 416 for ranges that are not valid or that the file cannot satisfy. An If-Range header of the request is compared with the Last-Modified and ETag headers of the response, set them before this call. After the call, Response.GetStatusCode() tells whether the response is a partial one.
 	/// @return true if file exists and can be opened, false otherwise
-	bool SetFileToOutput(KStringViewZ sFile, bool bAllowCompression = true, bool bCheckMIMEType = false);
+	bool SetFileToOutput(KStringViewZ sFile, bool bAllowCompression = true, bool bCheckMIMEType = false, bool bAllowRanges = false);
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------

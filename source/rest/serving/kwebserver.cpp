@@ -175,25 +175,20 @@ void KWebServer::Check
 
 				if (RequestMethod == KHTTPMethod::GET)
 				{
-					Ranges = KHTTPHeader::GetRanges(RequestHeaders.Headers.Get(KHTTPHeader::RANGE), m_iFileSize, true);
+					// If an If-Range header is set, the ranges count only if it tells a time
+					// and the resource is of older or same age - otherwise the full (newer)
+					// document is sent. We never send an entity tag, therefore an If-Range
+					// with an entity tag never matches.
+					Ranges = RequestHeaders.GetRequestedRanges(m_iFileSize, tLastModified);
 				}
 
 				if (!Ranges.empty())
 				{
-					// if a If-Range header is set with a timestamp, and the resource is of older or
-					// same age, the range request is accepted - otherwise the full (newer) document
-					// is sent - note: we do not check for etags in the If-Range (we never send them
-					// either)
-					auto tIfRange = kParseHTTPTimestamp(RequestHeaders.Headers.Get(KHTTPHeader::IF_RANGE));
-
-					if (!tIfRange.ok() || tLastModified <= tIfRange)
-					{
-						// we currently only support one range per request
-						ResponseHeaders.Headers.Set(KHTTPHeader::CONTENT_RANGE, kFormat("bytes {}-{}/{}", Ranges.front().GetStart(), Ranges.front().GetEnd(), m_iFileSize));
-						m_iFileStart = Ranges.front().GetStart();
-						m_iFileSize  = Ranges.front().GetSize();
-						m_iStatus    = KHTTPError::H2xx_PARTIAL_CONTENT;
-					}
+					// we currently only support one range per request
+					ResponseHeaders.Headers.Set(KHTTPHeader::CONTENT_RANGE, kFormat("bytes {}-{}/{}", Ranges.front().GetStart(), Ranges.front().GetEnd(), m_iFileSize));
+					m_iFileStart = Ranges.front().GetStart();
+					m_iFileSize  = Ranges.front().GetSize();
+					m_iStatus    = KHTTPError::H2xx_PARTIAL_CONTENT;
 				}
 
 				ResponseHeaders.Headers.Set(KHTTPHeader::LAST_MODIFIED, KHTTPHeader::DateToString(tLastModified));

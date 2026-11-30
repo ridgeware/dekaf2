@@ -1199,6 +1199,23 @@ public:
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
+	/// The ranges of a resource that these request headers ask for: evaluates the headers
+	/// Range and If-Range. To be called for a GET request only, ranges are defined for no
+	/// other method (RFC 9110 14.2).
+	/// @param iResourceSize the size of the resource
+	/// @param tLastModified the time that the response tells in its header Last-Modified - not
+	/// ok() if it tells none
+	/// @param sETag the entity tag that the response tells in its header ETag, empty if it
+	/// tells none
+	/// @return the ranges to send as a partial response. None if the whole resource is the
+	/// response: without a Range header, with a range unit that is not understood, or with
+	/// an If-Range header that does not match the time or the entity tag.
+	/// Throws a KHTTPError with status 416 for ranges that are not valid or that the
+	/// resource cannot satisfy.
+	std::vector<KHTTPHeader::Range> GetRequestedRanges(uint64_t iResourceSize, KUnixTime tLastModified = KUnixTime(), KStringView sETag = KStringView{}) const;
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
 	/// adds a request header name to the Vary header of a response, unless it is
 	/// already listed or Vary is *
 	/// @param Header the request header that the response depends on

@@ -148,7 +148,7 @@ TEST_CASE("KMetrics")
 		// the default buckets: 5 ms to 10 s
 		REQUIRE ( Histogram.GetBuckets().Bounds.size() == 11 );
 		CHECK   ( Histogram.GetBuckets().Bounds.front() == 5000000     );
-		CHECK   ( Histogram.GetBuckets().Bounds.back()  == 10000000000 );
+		CHECK   ( Histogram.GetBuckets().Bounds.back()  == 10000000000ull );
 		CHECK   ( Histogram.GetCount()    == 0   );
 		CHECK   ( Histogram.Quantile(0.5) == 0.0 );
 

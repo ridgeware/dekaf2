@@ -51,7 +51,9 @@
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/data/json/kjson.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/time/duration/kduration.h>
 #include <cstddef>
+#include <functional>
 
 #ifndef DEKAF2_WRAPPED_KJSON
 	#error "KConfig needs the wrapped KJSON type - build with DEKAF2_WRAPPED_KJSON"
@@ -181,6 +183,22 @@ public:
 	DEKAF2_NODISCARD
 	bool Loaded () const noexcept { return m_bLoaded; }
 
+	/// Have a callback called when the file at Path() changes: it was written,
+	/// replaced, created or removed. The file is watched with KFileWatch::Shared(),
+	/// and the callback runs in its thread. This object is not changed there - call
+	/// Load() where it is safe to replace the document, the references that the
+	/// accessors returned do not survive it.
+	/// The directory of the file has to exist. A copy of this object does not take
+	/// the watch with it.
+	/// @param OnChange the callback
+	/// @param SettleTime how long the file has to be unchanged before the callback is
+	/// called, for a file that is written in several steps
+	/// @return false if the file cannot be watched (then the error is set)
+	bool Watch (std::function<void()> OnChange, KDuration SettleTime = chrono::milliseconds(250));
+
+	/// Ends the watch of Watch(). Returns when a running callback has ended.
+	void Unwatch ();
+
 	/// Returns the default configuration file path
 	/// (@c ~/.config/{program_name}/config.json on Unix-like systems).
 	/// Does not create any directories.
@@ -191,9 +209,24 @@ public:
 private:
 //----------
 
-	KJSON   m_JSON;
-	KString m_sPath;
-	bool    m_bLoaded { false };
+	/// the watch of Watch() in KFileWatch::Shared() - it ends with this object, and
+	/// stays with it when the object is copied
+	struct FileWatch
+	{
+		FileWatch () = default;
+		FileWatch (const FileWatch&) noexcept {}
+		FileWatch& operator= (const FileWatch&) noexcept { return *this; }
+		~FileWatch ();
+
+		void End ();
+
+		std::size_t iHandle { 0 };
+	};
+
+	KJSON     m_JSON;
+	KString   m_sPath;
+	FileWatch m_Watch;
+	bool      m_bLoaded { false };
 
 }; // KConfig
 

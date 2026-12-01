@@ -42,11 +42,71 @@
 
 #include <dekaf2/data/json/kconfig.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/system/filesystem/kfilewatch.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/io/readwrite/kreader.h>
 #include <dekaf2/core/format/kformat.h>
 
 DEKAF2_NAMESPACE_BEGIN
+
+//-----------------------------------------------------------------------------
+KConfig::FileWatch::~FileWatch ()
+//-----------------------------------------------------------------------------
+{
+	End();
+
+} // dtor
+
+//-----------------------------------------------------------------------------
+void KConfig::FileWatch::End ()
+//-----------------------------------------------------------------------------
+{
+	if (iHandle)
+	{
+		KFileWatch::Shared().Remove(iHandle);
+		iHandle = 0;
+	}
+
+} // End
+
+//-----------------------------------------------------------------------------
+bool KConfig::Watch (std::function<void()> OnChange, KDuration SettleTime)
+//-----------------------------------------------------------------------------
+{
+	m_Watch.End();
+
+	if (!OnChange)
+	{
+		return SetError("no callback for the watch");
+	}
+
+	if (m_sPath.empty())
+	{
+		return SetError("no path to watch");
+	}
+
+	m_Watch.iHandle = KFileWatch::Shared().AddFile(m_sPath, [OnChange = std::move(OnChange)](KFileWatch::Event, KStringViewZ)
+	{
+		OnChange();
+	},
+	SettleTime);
+
+	if (!m_Watch.iHandle)
+	{
+		return SetError(KFileWatch::Shared().GetLastError());
+	}
+
+	return true;
+
+} // Watch
+
+//-----------------------------------------------------------------------------
+void KConfig::Unwatch ()
+//-----------------------------------------------------------------------------
+{
+	m_Watch.End();
+
+} // Unwatch
 
 //-----------------------------------------------------------------------------
 KString KConfig::DefaultPath ()

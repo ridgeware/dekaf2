@@ -3,6 +3,9 @@
 #include <dekaf2/system/filesystem/kfilesystem.h>
 #include <dekaf2/io/readwrite/kreader.h>
 #include <dekaf2/core/format/kformat.h>
+#include <dekaf2/system/os/ksystem.h>
+#include <dekaf2/time/duration/kduration.h>
+#include <atomic>
 
 using namespace dekaf2;
 
@@ -256,4 +259,52 @@ TEST_CASE("KConfig")
 		CHECK ( !cfg.HasError() );
 	}
 #endif
+
+	SECTION("Watch() tells when the file changes")
+	{
+		KTempDir Tmp;
+		auto sPath = kFormat("{}{}config.json", Tmp.Name(), kDirSep);
+
+		KConfig Config(sPath);
+		CHECK ( Config.Loaded() == false );
+
+		std::atomic<int> iChanged { 0 };
+
+		REQUIRE ( Config.Watch([&iChanged]() { ++iChanged; }, chrono::milliseconds(100)) );
+
+		// written in two steps, told once
+		REQUIRE ( kWriteFile (sPath, "{ \"level\": ") );
+		REQUIRE ( kAppendFile(sPath, "3 }") );
+
+		for (int i = 0; i < 5000 && iChanged == 0; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		kSleep(chrono::milliseconds(150));
+		CHECK ( iChanged == 1 );
+
+		// the object itself was not touched, the caller loads when it wants to
+		CHECK ( Config.Loaded() == false );
+		CHECK ( Config.Load() );
+		CHECK ( Config("level").UInt64() == 3 );
+
+		// a copy has no watch, and the watch ends on request
+		KConfig Copy(Config);
+		Config.Unwatch();
+
+		REQUIRE ( kWriteFile(sPath, "{ \"level\": 4 }") );
+		kSleep(chrono::milliseconds(250));
+		CHECK ( iChanged == 1 );
+	}
+
+	SECTION("Watch() fails without a directory")
+	{
+		KTempDir Tmp;
+
+		KConfig Config(kFormat("{}{}missing{}config.json", Tmp.Name(), kDirSep, kDirSep));
+
+		CHECK ( Config.Watch([]() {}) == false );
+		CHECK ( Config.GetLastError() != "" );
+	}
 }

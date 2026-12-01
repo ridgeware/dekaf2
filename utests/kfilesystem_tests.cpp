@@ -10,6 +10,12 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#ifndef DEKAF2_IS_WINDOWS
+	#include <unistd.h>    // link()
+#endif
+#if DEKAF2_IS_MACOS
+	#include <sys/xattr.h>
+#endif
 
 
 using namespace dekaf2;
@@ -1055,7 +1061,24 @@ TEST_CASE("kCopyFile keeps the copy independent")
 	REQUIRE ( kWriteFile(sSource, sData) );
 	REQUIRE ( kWriteFile(sFresh, "x") );
 
+	// the source is from yesterday - the copy is from now
+	REQUIRE ( kSetLastMod(sSource, KUnixTime::now() - chrono::hours(24)) );
+
+#if DEKAF2_IS_MACOS
+	// and it has an extended attribute, which a copy does not take over
+	REQUIRE ( ::setxattr(sSource.c_str(), "com.example.dekaf2test", "marker", 6, 0, 0) == 0 );
+#endif
+
 	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+
+	CHECK ( KFileStat(sCopy).ModificationTime() > KFileStat(sSource).ModificationTime() + chrono::hours(23) );
+
+#if DEKAF2_IS_MACOS
+	CHECK ( ::getxattr(sCopy.c_str(), "com.example.dekaf2test", nullptr, 0, 0, 0) < 0 );
+#endif
+
+	// nothing else is left in the directory
+	CHECK ( KDirectory(Dir.Name()).size() == 3 );
 
 	// compared outside of the macro, which would print both megabytes on a failure
 	bool bSame = kReadAll(sCopy) == sData;
@@ -1072,6 +1095,11 @@ TEST_CASE("kCopyFile keeps the copy independent")
 	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
 	bSame = kReadAll(sCopy) == sData;
 	CHECK ( bSame );
+	CHECK ( KDirectory(Dir.Name()).size() == 3 );
+
+	// again a change of the copy leaves the source alone
+	REQUIRE ( kAppendFile(sCopy, "tail") );
+	CHECK   ( kFileSize(sSource) == sData.size() );
 
 #ifndef DEKAF2_IS_WINDOWS
 	// the mode is the one of a new file, or the one of the source if that is asked for
@@ -1081,5 +1109,43 @@ TEST_CASE("kCopyFile keeps the copy independent")
 	CHECK   ( KFileStat(sCopy).AccessMode() == KFileStat(sFresh).AccessMode() );
 	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile | KCopyOptions::KeepMode) );
 	CHECK   ( KFileStat(sCopy).AccessMode() == 0600 );
+
+	// a file that is overwritten keeps its mode
+	REQUIRE ( kChangeMode(sCopy, 0640) );
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+	CHECK   ( KFileStat(sCopy).AccessMode() == 0640 );
+
+#if DEKAF2_IS_MACOS
+	// and its extended attributes
+	REQUIRE ( ::setxattr(sCopy.c_str(), "com.example.dekaf2test", "marker", 6, 0, 0) == 0 );
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+	CHECK   ( ::getxattr(sCopy.c_str(), "com.example.dekaf2test", nullptr, 0, 0, 0) == 6 );
+#endif
+
+	// and it is written through all of its names
+	auto sLink     = kFormat("{}{}link.bin",     Dir.Name(), kDirSep);
+	auto sHardLink = kFormat("{}{}hardlink.bin", Dir.Name(), kDirSep);
+
+	REQUIRE ( kWriteFile(sCopy, "old") );
+	REQUIRE ( kCreateSymlink(sCopy, sLink) );
+	REQUIRE ( kCopyFile(sSource, sLink, KCopyOptions::OverwriteExistingFile) );
+	CHECK   ( KFileStat(sLink, true).IsSymlink() );
+	CHECK   ( kFileSize(sCopy) == sData.size() );
+
+	REQUIRE ( kWriteFile(sCopy, "old") );
+	REQUIRE ( ::link(sCopy.c_str(), sHardLink.c_str()) == 0 );
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+	CHECK   ( kFileSize(sCopy)     == sData.size() );
+	CHECK   ( kFileSize(sHardLink) == sData.size() );
+
+	// a file that must not be written is not replaced either
+	if (kGetUid() != 0)
+	{
+		REQUIRE ( kRemoveFile(sHardLink) );
+		REQUIRE ( kWriteFile(sCopy, "old") );
+		REQUIRE ( kChangeMode(sCopy, 0400) );
+		CHECK_FALSE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+		CHECK   ( kFileSize(sCopy) == 3 );
+	}
 #endif
 }

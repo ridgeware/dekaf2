@@ -68,7 +68,13 @@
 	#include <unistd.h>    // close()
 	#if DEKAF2_IS_MACOS
 		#include <sys/param.h>
-		#include <sys/mount.h> // statfs()
+		#include <sys/mount.h>     // statfs()
+		#include <sys/stat.h>
+		#include <sys/acl.h>       // acl_get_link_np()
+		#include <sys/attr.h>      // setattrlist()
+		#include <sys/clonefile.h> // clonefile()
+		#include <sys/xattr.h>     // listxattr(), removexattr()
+		#include <cstdio>          // rename(), renamex_np()
 	#else
 		#include <sys/vfs.h>   // statfs()
 		#include <sys/ioctl.h> // ioctl()
@@ -585,6 +591,249 @@ bool CloneFileData (KStringViewZ sFrom, KStringViewZ sTo)
 
 #endif
 
+#if DEKAF2_IS_MACOS
+
+namespace {
+
+/// Below this size the bytes of a file are copied faster than a clone is set up,
+/// which takes the same time for any size.
+constexpr std::size_t s_iMinCloneSize = 160 * 1024;
+
+//-----------------------------------------------------------------------------
+/// get the names of the extended attributes of a file
+/// @param sNames takes the names, each with a zero at its end
+/// @return false if they cannot be read
+bool GetExtendedAttributeNames (KStringViewZ sPath, KString& sNames)
+//-----------------------------------------------------------------------------
+{
+	sNames.clear();
+
+	auto iSize = ::listxattr(sPath.c_str(), nullptr, 0, XATTR_NOFOLLOW);
+
+	if (iSize <= 0)
+	{
+		return iSize == 0;
+	}
+
+	sNames.resize(static_cast<std::size_t>(iSize));
+
+	iSize = ::listxattr(sPath.c_str(), &sNames[0], sNames.size(), XATTR_NOFOLLOW);
+
+	if (iSize < 0)
+	{
+		return false;
+	}
+
+	sNames.resize(static_cast<std::size_t>(iSize));
+
+	return true;
+
+} // GetExtendedAttributeNames
+
+//-----------------------------------------------------------------------------
+/// Remove the extended attributes of a file. The system keeps some of its own, and
+/// does not report that as an error.
+/// @param sLeft takes the names of the attributes that the file still has
+/// @return false on an error
+bool RemoveExtendedAttributes (KStringViewZ sPath, KString& sLeft)
+//-----------------------------------------------------------------------------
+{
+	KString sNames;
+
+	if (!GetExtendedAttributeNames(sPath, sNames))
+	{
+		return false;
+	}
+
+	if (sNames.empty())
+	{
+		sLeft.clear();
+		return true;
+	}
+
+	for (std::size_t iPos = 0; iPos < sNames.size();)
+	{
+		KStringViewZ sName(&sNames[iPos]);
+
+		if (::removexattr(sPath.c_str(), sName.c_str(), XATTR_NOFOLLOW) != 0)
+		{
+			return false;
+		}
+
+		iPos += sName.size() + 1;
+	}
+
+	return GetExtendedAttributeNames(sPath, sLeft);
+
+} // RemoveExtendedAttributes
+
+//-----------------------------------------------------------------------------
+/// @return true if a file has an access control list, or if that cannot be told
+bool HasAccessControlList (KStringViewZ sPath)
+//-----------------------------------------------------------------------------
+{
+	auto ACL = ::acl_get_link_np(sPath.c_str(), ACL_TYPE_EXTENDED);
+
+	if (ACL == nullptr)
+	{
+		return errno != ENOENT;
+	}
+
+	::acl_free(ACL);
+
+	return true;
+
+} // HasAccessControlList
+
+//-----------------------------------------------------------------------------
+/// set the time of the creation of a file, and the times of its last change and
+/// its last access
+bool SetTimes (KStringViewZ sPath, const struct timespec& Created, const struct timespec& Changed)
+//-----------------------------------------------------------------------------
+{
+	// the values in the order of the bits that ask for them
+	struct
+	{
+		struct timespec Created;
+		struct timespec Modified;
+		struct timespec Accessed;
+	}
+	Times { Created, Changed, Changed };
+
+	struct attrlist Attributes {};
+
+	Attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+	Attributes.commonattr  = ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
+
+	return ::setattrlist(sPath.c_str(), &Attributes, &Times, sizeof(Times), 0) == 0;
+
+} // SetTimes
+
+//-----------------------------------------------------------------------------
+/// Make a file a copy of another file that shares its data with it. macOS cannot
+/// give the data to a file that exists, as Linux does: it clones a whole file, with
+/// all it has, into a name that is not used yet. So the clone gets a hidden temporary
+/// name in the directory of sTo first. There it loses what a copy does not take over
+/// from its source - the mode, the times, the extended attributes - and only then it
+/// gets its name, in one step.
+/// @param sFrom the file with the data
+/// @param sTo the name of the copy
+/// @param bReplace sTo exists, and the clone takes its place. Otherwise the clone
+/// gets the name only if it is still free.
+/// @return false if that is not possible - nothing is changed then
+bool CloneFile (KStringViewZ sFrom, KStringViewZ sTo, bool bReplace)
+//-----------------------------------------------------------------------------
+{
+	struct stat Source;
+
+	if (::stat(sFrom.c_str(), &Source) != 0
+	    || !S_ISREG(Source.st_mode)
+	    || static_cast<std::size_t>(Source.st_size) < s_iMinCloneSize)
+	{
+		return false;
+	}
+
+	if (Source.st_flags != 0)
+	{
+		// The clone would have the flags as well: a file that must not be changed
+		// could not be made a copy, and a file that the system stores compressed
+		// keeps its data in an attribute.
+		return false;
+	}
+
+	KString sTemp = kFormat("{}{}.dekaf2-clone-{}", kDirname(sTo), kDirSep, KUUID().ToString());
+
+	struct timespec Now;
+
+	if (::clock_gettime(CLOCK_REALTIME, &Now) != 0)
+	{
+		return false;
+	}
+
+	struct stat Target;
+	KString     sTargetAttributes;
+
+	if (bReplace)
+	{
+		// The file is not written, another file takes its name. Apart from the file
+		// number that makes no difference only for a file that has one name, that
+		// the caller may write, and that has nothing which the clone will not have.
+		if (::lstat(sTo.c_str(), &Target) != 0
+		    || !S_ISREG(Target.st_mode)
+		    || Target.st_nlink != 1
+		    || Target.st_flags != 0
+		    || ::faccessat(AT_FDCWD, sTo.c_str(), W_OK, AT_EACCESS) != 0
+		    || !GetExtendedAttributeNames(sTo, sTargetAttributes)
+		    || HasAccessControlList(sTo))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		// the mode that a new file gets here - asked with the name that the clone takes
+		auto fd = ::open(sTemp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, DEKAF2_MODE_CREATE_FILE);
+
+		if (fd < 0)
+		{
+			return false;
+		}
+
+		auto bHaveMode = ::fstat(fd, &Target) == 0;
+
+		::close(fd);
+		::unlink(sTemp.c_str());
+
+		if (!bHaveMode)
+		{
+			return false;
+		}
+
+		Target.st_birthtimespec = Now;
+	}
+
+	// fails on a filesystem that cannot clone, and for a file on another volume
+	if (::clonefile(sFrom.c_str(), sTemp.c_str(), CLONE_NOOWNERCOPY) != 0)
+	{
+		return false;
+	}
+
+	struct stat Clone;
+	KString     sCloneAttributes;
+
+	auto bGood = ::lstat(sTemp.c_str(), &Clone) == 0
+	          && RemoveExtendedAttributes(sTemp, sCloneAttributes);
+
+	if (bGood && bReplace)
+	{
+		// The clone has the owner and the group of a new file, and the access control
+		// list that the directory hands down. The system may have given it attributes
+		// that cannot be removed - then the file has to have the same ones.
+		bGood = Clone.st_uid == Target.st_uid
+		     && Clone.st_gid == Target.st_gid
+		     && sCloneAttributes == sTargetAttributes
+		     && !HasAccessControlList(sTemp);
+	}
+
+	bGood = bGood
+	     && ((Clone.st_mode & 07777) == (Target.st_mode & 07777) || ::chmod(sTemp.c_str(), Target.st_mode & 07777) == 0)
+	     && SetTimes(sTemp, Target.st_birthtimespec, Now)
+	     && (bReplace ? ::rename(sTemp.c_str(), sTo.c_str())
+	                  : ::renamex_np(sTemp.c_str(), sTo.c_str(), RENAME_EXCL)) == 0;
+
+	if (!bGood)
+	{
+		::unlink(sTemp.c_str());
+	}
+
+	return bGood;
+
+} // CloneFile
+
+} // end of anonymous namespace
+
+#endif
+
 //-----------------------------------------------------------------------------
 bool kCopyFile (KStringViewZ sOldPath, KStringViewZ sNewPath, KCopyOptions Options)
 //-----------------------------------------------------------------------------
@@ -643,26 +892,42 @@ bool kCopyFile (KStringViewZ sOldPath, KStringViewZ sNewPath, KCopyOptions Optio
 		return false;
 	}
 
-	KOutFile OutFile(sNewPath);
+	bool bCloned { false };
 
-	if (!OutFile.is_open())
+#if DEKAF2_IS_MACOS
+	// A file that exists is replaced by the clone, where that cannot be told from
+	// writing it. Its file number changes: who has it open keeps the old content.
+	bCloned = CloneFile(sOldPath, sNewPath, NewStats.Exists());
+
+	if (bCloned)
 	{
-		if ((Options & KCopyOptions::CreateMissingPath) == KCopyOptions::CreateMissingPath)
-		{
-			if (kCreateDir(KString(kDirname(sNewPath))))
-			{
-				OutFile.open(sNewPath);
-			}
-		}
+		kDebug(2, "cloned {} to {}", sOldPath, sNewPath);
+	}
+#endif
+
+	KOutFile OutFile;
+
+	if (!bCloned)
+	{
+		OutFile.open(sNewPath);
 
 		if (!OutFile.is_open())
 		{
-			kDebug(1, "cannot open output file: {}", sNewPath);
-			return false;
+			if ((Options & KCopyOptions::CreateMissingPath) == KCopyOptions::CreateMissingPath)
+			{
+				if (kCreateDir(KString(kDirname(sNewPath))))
+				{
+					OutFile.open(sNewPath);
+				}
+			}
+
+			if (!OutFile.is_open())
+			{
+				kDebug(1, "cannot open output file: {}", sNewPath);
+				return false;
+			}
 		}
 	}
-
-	bool bCloned { false };
 
 #if DEKAF2_IS_LINUX && defined(FICLONE)
 	// The output file exists now, empty and with the mode of a new file: it only

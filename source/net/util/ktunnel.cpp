@@ -787,6 +787,22 @@ void KTunnel::Connection::Disconnect()
 }
 
 //-----------------------------------------------------------------------------
+void KTunnel::Connection::Quit()
+//-----------------------------------------------------------------------------
+{
+	{
+		// under the mutex of the waiters, else one that just checked the flag
+		// misses the notification
+		std::lock_guard<std::mutex> Lock(m_QueueMutex);
+		m_bQuit = true;
+	}
+
+	m_FreshData.notify_all();
+	m_Wakeup.Wake();
+
+} // Connection::Quit
+
+//-----------------------------------------------------------------------------
 bool KTunnel::Connection::ReadData(KStringRef& sOut)
 //-----------------------------------------------------------------------------
 {
@@ -895,10 +911,38 @@ std::vector<std::shared_ptr<KTunnel::Connection>> KTunnel::Connections::Snapshot
 } // Connections::Snapshot
 
 //-----------------------------------------------------------------------------
+std::vector<std::shared_ptr<KTunnel::Connection>> KTunnel::Connections::Close()
+//-----------------------------------------------------------------------------
+{
+	std::vector<std::shared_ptr<Connection>> Result;
+
+	auto Connections = m_Connections.unique();
+
+	m_bClosed = true;
+
+	Result.reserve(Connections->size());
+
+	for (const auto& kv : *Connections)
+	{
+		Result.push_back(kv.second);
+	}
+
+	return Result;
+
+} // Connections::Close
+
+//-----------------------------------------------------------------------------
 std::shared_ptr<KTunnel::Connection> KTunnel::Connections::Create(std::size_t iID, std::function<void(Message&&)> TunnelSend, KIOStreamSocket* DirectStream)
 //-----------------------------------------------------------------------------
 {
 	auto Connections = m_Connections.unique();
+
+	if (m_bClosed)
+	{
+		kDebug(1, "the tunnel has ended - refusing new connection");
+
+		return {};
+	}
 
 	if (Connections->size() >= m_iMaxConnections)
 	{
@@ -1093,7 +1137,29 @@ void KTunnel::Stop()
 	// so without this Run() would sit there until its idle timeout
 	m_Wakeup.Wake();
 
+	// the connections would otherwise wait for data that cannot come any more,
+	// until their idle timeout, or without an end while their peer sends
+	QuitConnections();
+
 } // KTunnel::Stop
+
+//-----------------------------------------------------------------------------
+void KTunnel::QuitConnections()
+//-----------------------------------------------------------------------------
+{
+	auto Connections = m_Connections.Close();
+
+	if (!Connections.empty())
+	{
+		kDebug(2, "ending {} connections through the tunnel", Connections.size());
+	}
+
+	for (auto& Connection : Connections)
+	{
+		Connection->Quit();
+	}
+
+} // KTunnel::QuitConnections
 
 //-----------------------------------------------------------------------------
 KTunnel::ConnectResult KTunnel::Connect(KIOStreamSocket* DirectStream, const KTCPEndPoint& ConnectToEndpoint)
@@ -2003,6 +2069,10 @@ void KTunnel::PingTest(KUnixTime Time)
 void KTunnel::Run()
 //-----------------------------------------------------------------------------
 {
+	// however this ends, also with the loss of the peer: nothing serves the
+	// connections through the tunnel any longer
+	KAtScopeEnd( QuitConnections() );
+
 	if (m_bWaitForLogin)
 	{
 		WaitForLogin();

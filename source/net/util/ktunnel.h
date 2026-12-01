@@ -334,6 +334,10 @@ public:
 		void        SendData              (Message&& FromTunnel);
 		/// shuts this connection down
 		void        Disconnect            ();
+		/// Ends this connection from any thread: Pump(), ReadData() and WaitForActivity()
+		/// return. Unlike Disconnect() it does not touch the direct stream, which
+		/// belongs to the thread that pumps.
+		void        Quit                  ();
 
 		/// Block until the next Data-frame payload arrives on this channel.
 		/// On success writes the payload into sOut and returns true. Returns
@@ -448,6 +452,9 @@ public:
 		std::size_t                 size   () const;
 		/// returns a snapshot of all current connections
 		std::vector<std::shared_ptr<Connection>> Snapshot () const;
+		/// Create() refuses new connections from now on
+		/// @return the connections that exist
+		std::vector<std::shared_ptr<Connection>> Close ();
 
 	//----------
 	private:
@@ -457,6 +464,7 @@ public:
 
 		std::size_t m_iConnection     { 0 };
 		std::size_t m_iMaxConnections { 50 };
+		bool        m_bClosed         { false }; // protected by the lock of m_Connections
 
 	}; // Connections
 
@@ -539,13 +547,16 @@ public:
 	/// the channel slot stays occupied until the tunnel itself dies.
 	void CloseRepl (const std::shared_ptr<Connection>& Connection);
 
-	/// run the event handler for this tunnel - may throw or return on error, otherwise blocking the current thread
+	/// run the event handler for this tunnel - may throw or return on error, otherwise blocking the current thread.
+	/// When it ends, the connections through the tunnel end as well, and the tunnel takes no new ones.
 	void         Run                ();
 
 	/// Stop a running Run(). Thread-safe: closes the underlying tunnel stream
 	/// so a blocked ReadMessage()/WriteMessage() returns promptly and the
-	/// for(;HaveTunnel();) loop in Run() exits. Safe to call multiple times
-	/// and safe to call from a signal / service-control handler.
+	/// for(;HaveTunnel();) loop in Run() exits. Ends the connections through
+	/// the tunnel, their Connect() calls return, and the tunnel takes no new
+	/// ones. Safe to call multiple times and safe to call from a signal /
+	/// service-control handler.
 	void         Stop               ();
 
 	/// returns the ip address of the opposite tunnel endpoint
@@ -613,6 +624,8 @@ protected:
 	void PingTest        (KUnixTime Time);
 	/// connects to an outside target from one tunnel end
 	void ConnectToTarget (std::size_t iID, KTCPEndPoint Target);
+	/// ends all connections through the tunnel and refuses new ones
+	void QuitConnections ();
 
 #if DEKAF2_HAS_ED25519
 	/// Run the client-side half of the v2 AES handshake on the already-

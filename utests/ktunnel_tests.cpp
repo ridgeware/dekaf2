@@ -538,6 +538,118 @@ KString RunTunnelEndToEnd(bool bTLS, std::size_t iConnections, std::size_t iSize
 
 } // RunTunnelEndToEnd
 
+//-----------------------------------------------------------------------------
+/// One connection through the tunnel stays open while the tunnel ends: stopped
+/// at the exposed side, which serves the connection, or through the loss of its
+/// peer. The forwarded session has to return then, it must not wait for its
+/// client or for its timeout.
+/// @return empty on success, else the failures
+KString RunTunnelStop(bool bStopExposedSide)
+//-----------------------------------------------------------------------------
+{
+	EndToEndState State;
+
+	TunnelEchoServer Echo;
+
+	if (!Echo.Start(chrono::seconds(5), false))
+	{
+		return "cannot start the echo target";
+	}
+
+	TunnelExposedServer Exposed(false, State);
+
+	if (!Exposed.Start(chrono::seconds(5), false))
+	{
+		return "cannot start the tunnel listener";
+	}
+
+	TunnelForwardServer Forward(Exposed, Echo.GetPort(), State);
+
+	if (!Forward.Start(chrono::seconds(5), false))
+	{
+		return "cannot start the forward listener";
+	}
+
+	std::unique_ptr<KIOStreamSocket> Link = std::make_unique<KTCPStream>(KTCPEndPoint(kFormat("127.0.0.1:{}", Exposed.GetPort())),
+	                                                                     KStreamOptions(chrono::seconds(5)));
+
+	if (!Link->Good())
+	{
+		return kFormat("cannot connect to the tunnel listener: {}", Link->GetLastError());
+	}
+
+	KTunnel::Config Config;
+	Config.Secrets.insert(s_sTunnelSecret);
+
+	KTunnel Client(Config, std::move(Link), s_sTunnelNode, s_sTunnelSecret);
+
+	std::thread ClientRunner([&Client, &State]()
+	{
+		try
+		{
+			Client.Run();
+		}
+		catch (const std::exception& ex)
+		{
+			State.AddError(kFormat("logged in side: {}", ex.what()));
+		}
+	});
+
+	KString sFailures;
+
+	{
+		// the connection that stays open - one round trip, then it exists at all stations
+		KTCPStream Stream(KTCPEndPoint(kFormat("127.0.0.1:{}", Forward.GetPort())), KStreamOptions(chrono::seconds(5)));
+
+		KString sEcho;
+
+		if (Stream.Good())
+		{
+			Stream.Write("ping").Flush();
+			Stream.Read(sEcho, 4);
+		}
+
+		if (sEcho != "ping")
+		{
+			sFailures += "no echo through the tunnel\n";
+		}
+
+		State.bStopping = true;
+
+		KStopTime Timer;
+
+		if (bStopExposedSide)
+		{
+			auto Tunnel = Exposed.GetTunnel();
+
+			if (Tunnel)
+			{
+				Tunnel->Stop();
+			}
+		}
+		else
+		{
+			Client.Stop();
+		}
+
+		// waits for the forwarded session, whose client is still connected
+		Forward.Stop();
+
+		if (Timer.elapsed() >= chrono::seconds(2))
+		{
+			sFailures += kFormat("the forwarded session took {} to end\n", Timer.elapsed());
+		}
+	}
+
+	Client.Stop();
+	ClientRunner.join();
+	Exposed.Stop();
+	Echo.Stop();
+
+	return sFailures + State.sErrors;
+
+} // RunTunnelStop
+
 } // end of anonymous namespace
 
 TEST_CASE("KTunnel end to end")
@@ -555,5 +667,18 @@ TEST_CASE("KTunnel end to end")
 	SECTION("tunnel link over TLS")
 	{
 		CHECK ( RunTunnelEndToEnd(true, iConnections, iSize) == "" );
+	}
+}
+
+TEST_CASE("KTunnel stop")
+{
+	SECTION("a stopped tunnel ends its open connections")
+	{
+		CHECK ( RunTunnelStop(true) == "" );
+	}
+
+	SECTION("a tunnel that lost its peer ends its open connections")
+	{
+		CHECK ( RunTunnelStop(false) == "" );
 	}
 }

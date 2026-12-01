@@ -208,14 +208,14 @@ void KRESTServer::SetDisconnected()
 //-----------------------------------------------------------------------------
 {
 	kDebug(1, "remote end disconnected");
-	m_bIsDisconnected = true;
+	m_bIsDisconnected.store(true, std::memory_order_relaxed);
 }
 
 //-----------------------------------------------------------------------------
 bool KRESTServer::IsDisconnected()
 //-----------------------------------------------------------------------------
 {
-	return m_bIsDisconnected;
+	return m_bIsDisconnected.load(std::memory_order_relaxed);
 }
 
 //-----------------------------------------------------------------------------

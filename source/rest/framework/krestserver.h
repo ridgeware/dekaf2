@@ -58,6 +58,7 @@
 #include <dekaf2/core/logging/ktracecontext.h>
 #include <dekaf2/net/address/kipnetwork.h>
 #include <dekaf2/rest/limits/kratelimiter.h>
+#include <atomic>
 #include <utility>
 #include <vector>
 #include <memory>
@@ -1313,7 +1314,7 @@ private:
 		iXMLPretty
 #endif
 	};
-	bool m_bIsDisconnected { false };
+	std::atomic<bool> m_bIsDisconnected { false }; // written by the socket watch, read by the route
 
 
 }; // KRESTServer

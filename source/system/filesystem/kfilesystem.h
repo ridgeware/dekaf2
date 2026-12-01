@@ -1206,6 +1206,22 @@ private:
 DEKAF2_NODISCARD DEKAF2_PUBLIC
 KString kGenerateTempPath(KStringView sExtension = KStringView{}, uint16_t iMaxPathLen = std::numeric_limits<uint16_t>::max());
 
+/// where a filesystem keeps its data
+enum class KFilesystemLocation : uint8_t
+{
+	Local,   ///< on this machine
+	Network, ///< on another machine
+	Unknown  ///< not to tell: a FUSE filesystem, which can be either, a filesystem that is not known to this library, or a path that cannot be read
+};
+
+//-----------------------------------------------------------------------------
+/// Tells if the filesystem of a path is on this machine or on a network
+/// @param sPath a file or a directory
+/// @return where the filesystem of sPath keeps its data
+DEKAF2_NODISCARD DEKAF2_PUBLIC
+KFilesystemLocation kGetFilesystemLocation (KStringViewZ sPath);
+//-----------------------------------------------------------------------------
+
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 /// Get disk capacity
 class DEKAF2_PUBLIC KDiskStat : public KErrorBase

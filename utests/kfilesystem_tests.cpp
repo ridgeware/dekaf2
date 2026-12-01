@@ -1015,3 +1015,22 @@ TEST_CASE("KFileStat identity")
 		CHECK_FALSE ( Stat.HasError() );
 	}
 }
+
+TEST_CASE("kGetFilesystemLocation")
+{
+	KTempDir Dir;
+
+	// local on a build machine, and not to tell where the temp directory is on a
+	// FUSE filesystem, as in some containers, or on one that the library does not know
+	CHECK ( kGetFilesystemLocation(Dir.Name()) != KFilesystemLocation::Network );
+
+	auto sFile = kFormat("{}{}file.txt", Dir.Name(), kDirSep);
+
+	REQUIRE ( kWriteFile(sFile, "x") );
+	CHECK   ( kGetFilesystemLocation(sFile) == kGetFilesystemLocation(Dir.Name()) );
+
+#if !DEKAF2_IS_WINDOWS
+	// Windows asks for the volume, which a path that does not exist has as well
+	CHECK ( kGetFilesystemLocation(kFormat("{}{}missing{}file.txt", Dir.Name(), kDirSep, kDirSep)) == KFilesystemLocation::Unknown );
+#endif
+}

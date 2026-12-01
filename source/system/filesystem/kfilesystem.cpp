@@ -61,10 +61,17 @@
 #include <algorithm>
 #ifdef DEKAF2_IS_WINDOWS
 	#include <windows.h>
+	#include <array>
 #else
 	#include <sys/file.h>  // flock()
 	#include <fcntl.h>     // open()
 	#include <unistd.h>    // close()
+	#if DEKAF2_IS_MACOS
+		#include <sys/param.h>
+		#include <sys/mount.h> // statfs()
+	#else
+		#include <sys/vfs.h>   // statfs()
+	#endif
 #endif
 
 DEKAF2_NAMESPACE_BEGIN
@@ -2596,6 +2603,112 @@ void KDiskStat::clear()
 	ClearError();
 
 } // clear
+
+//-----------------------------------------------------------------------------
+KFilesystemLocation kGetFilesystemLocation(KStringViewZ sPath)
+//-----------------------------------------------------------------------------
+{
+#if DEKAF2_IS_WINDOWS
+
+	std::array<wchar_t, MAX_PATH + 1> Volume;
+
+	if (!::GetVolumePathNameW(kutf::Convert<std::wstring>(sPath).c_str(), Volume.data(), static_cast<DWORD>(Volume.size())))
+	{
+		return KFilesystemLocation::Unknown;
+	}
+
+	switch (::GetDriveTypeW(Volume.data()))
+	{
+		case DRIVE_REMOTE:
+			return KFilesystemLocation::Network;
+
+		case DRIVE_UNKNOWN:
+		case DRIVE_NO_ROOT_DIR:
+			return KFilesystemLocation::Unknown;
+
+		default:
+			return KFilesystemLocation::Local;
+	}
+
+#elif DEKAF2_IS_MACOS
+
+	struct statfs Info;
+
+	if (::statfs(sPath.c_str(), &Info) != 0)
+	{
+		return KFilesystemLocation::Unknown;
+	}
+
+	return (Info.f_flags & MNT_LOCAL) ? KFilesystemLocation::Local : KFilesystemLocation::Network;
+
+#else
+
+	struct statfs Info;
+
+	if (::statfs(sPath.c_str(), &Info) != 0)
+	{
+		return KFilesystemLocation::Unknown;
+	}
+
+	// The numbers of linux/magic.h, and of the own headers of the filesystems that are
+	// not listed there. Only what is known to be local counts as local: a filesystem
+	// that is missing here is then compared too often, and not too rarely.
+	switch (static_cast<uint32_t>(Info.f_type))
+	{
+		case 0x0000EF53: // ext2, ext3, ext4
+		case 0x58465342: // XFS
+		case 0x9123683E: // Btrfs
+		case 0x2FC12FC1: // ZFS
+		case 0xCA451A4E: // bcachefs
+		case 0xF2F52010: // F2FS
+		case 0x3153464A: // JFS
+		case 0x52654973: // ReiserFS
+		case 0x00003434: // NILFS
+		case 0x01021994: // tmpfs
+		case 0x858458F6: // ramfs
+		case 0x794C7630: // overlayfs
+		case 0x61756673: // aufs
+		case 0x0000F15F: // eCryptfs
+		case 0x73717368: // squashfs
+		case 0xE0F5E1E2: // EROFS
+		case 0x28CD3D45: // cramfs
+		case 0x00009660: // ISO 9660
+		case 0x15013346: // UDF
+		case 0x00004D44: // FAT
+		case 0x2011BAB0: // exFAT
+		case 0x5346544E: // NTFS
+		case 0x7366746E: // NTFS, the driver ntfs3
+		case 0x00004244: // HFS
+		case 0x0000482B: // HFS+
+		case 0x00004858: // HFSX
+			return KFilesystemLocation::Local;
+
+		case 0x00006969: // NFS
+		case 0x0000517B: // SMB
+		case 0xFF534D42: // CIFS
+		case 0xFE534D42: // SMB 2 and 3
+		case 0x00C36400: // Ceph
+		case 0x01021997: // 9p
+		case 0x5346414F: // OpenAFS
+		case 0x6B414653: // AFS of the kernel
+		case 0x73757245: // Coda
+		case 0x0000564C: // NCP
+		case 0x47504653: // GPFS
+		case 0x0BD00BD0: // Lustre
+		case 0x19830326: // BeeGFS
+		case 0x7461636F: // OCFS2
+		case 0x01161970: // GFS2
+		case 0x786F4256: // shared folders of VirtualBox
+			return KFilesystemLocation::Network;
+
+		default:
+			// also FUSE: all of its filesystems have one number, whatever is behind
+			return KFilesystemLocation::Unknown;
+	}
+
+#endif
+
+} // kGetFilesystemLocation
 
 //-----------------------------------------------------------------------------
 KDiskStat& KDiskStat::Check(KStringViewZ sPath)

@@ -87,7 +87,8 @@ class KFileWatchSystem;
 /// A watch of a file or of the entries of a directory does not depend on the system:
 /// when a limit of the system is reached, the paths are compared in an interval
 /// instead, see SetPollInterval(). On a network filesystem, where the system only
-/// reports the changes that are made on this machine, they are compared in addition.
+/// reports the changes that are made on this machine, they are compared in addition,
+/// and also where kGetFilesystemLocation() does not know the filesystem.
 /// A watch of a tree fails when the system cannot serve it.
 ///
 /// Implemented for macOS with FSEvents, for Linux with inotify, and for Windows with

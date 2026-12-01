@@ -46,19 +46,6 @@
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/threading/execution/kthreads.h>
 #include <dekaf2/time/clock/ktime.h>
-
-#if DEKAF2_IS_WINDOWS
-	#include <dekaf2/core/strings/kutf.h>
-	#include <windows.h>
-	#include <array>
-	#include <string>
-#elif DEKAF2_IS_MACOS
-	#include <sys/param.h>
-	#include <sys/mount.h>
-#else
-	#include <sys/vfs.h>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -143,66 +130,6 @@ KString TrimPath(KStringView sPath)
 	return sPath;
 
 } // TrimPath
-
-//-----------------------------------------------------------------------------
-/// Whether a path is on a filesystem that other machines change as well. The systems
-/// report only the changes that are made on this machine.
-bool IsOnNetwork(KStringViewZ sPath)
-//-----------------------------------------------------------------------------
-{
-#if DEKAF2_IS_WINDOWS
-
-	std::array<wchar_t, MAX_PATH + 1> Volume;
-
-	if (!::GetVolumePathNameW(kutf::Convert<std::wstring>(sPath).c_str(), Volume.data(), static_cast<DWORD>(Volume.size())))
-	{
-		return false;
-	}
-
-	return ::GetDriveTypeW(Volume.data()) == DRIVE_REMOTE;
-
-#elif DEKAF2_IS_MACOS
-
-	struct statfs Info;
-
-	if (::statfs(sPath.c_str(), &Info) != 0)
-	{
-		return false;
-	}
-
-	return (Info.f_flags & MNT_LOCAL) == 0;
-
-#else
-
-	struct statfs Info;
-
-	if (::statfs(sPath.c_str(), &Info) != 0)
-	{
-		return false;
-	}
-
-	// the numbers of linux/magic.h and of the headers of the filesystems
-	switch (static_cast<uint32_t>(Info.f_type))
-	{
-		case 0x00006969: // NFS
-		case 0x0000517B: // SMB
-		case 0xFF534D42: // CIFS
-		case 0xFE534D42: // SMB 2 and 3
-		case 0x00C36400: // Ceph
-		case 0x01021997: // 9p
-		case 0x5346414F: // AFS
-		case 0x47504653: // GPFS
-		case 0x0BD00BD0: // Lustre
-		case 0x65735546: // FUSE, which may reach over a network or into another machine
-			return true;
-
-		default:
-			return false;
-	}
-
-#endif
-
-} // IsOnNetwork
 
 //-----------------------------------------------------------------------------
 /// the entries of a directory with their states
@@ -465,8 +392,15 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 		}
 	}
 
-	// without the system, and where the system does not see all changes
-	NewWatch->bPolled = bCanPoll && (!iFeed || IsOnNetwork(What == Kind::File ? KString(kDirname(NewWatch->sPath)) : NewWatch->sDirectory));
+	if (bCanPoll)
+	{
+		// The system only sees the changes that are made on this machine and through
+		// this mount. On a network filesystem, and on one that may be either, the paths
+		// are compared in addition.
+		KString sDirectory = What == Kind::File ? KString(kDirname(NewWatch->sPath)) : NewWatch->sDirectory;
+
+		NewWatch->bPolled = !iFeed || kGetFilesystemLocation(sDirectory) != KFilesystemLocation::Local;
+	}
 
 	Handle iWatch { 0 };
 

@@ -419,12 +419,7 @@ TEST_CASE("KFileWatch files and directories")
 		Log.clear();
 		REQUIRE ( kWriteFile(sOther, "replacement") );
 		REQUIRE ( kRename(sOther, sFile) );
-#if DEKAF2_IS_WINDOWS
-		// no inode numbers to tell the files apart
-		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Modified) );
-#else
 		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Created) );
-#endif
 
 		REQUIRE ( kRemoveFile(sFile) );
 		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Removed) );

@@ -44,6 +44,7 @@
 #include <dekaf2/net/util/kpoll.h>
 #include <dekaf2/time/duration/kduration.h>
 #include <dekaf2/system/os/ksystem.h>
+#include <atomic>
 #include <thread>
 
 using namespace dekaf2;
@@ -97,5 +98,102 @@ TEST_CASE("KPoll")
 		CHECK ( (kPoll(Interruptor.GetFD(), POLLIN, chrono::milliseconds(int64_t(1) << 32)) & POLLIN) != 0 );
 
 		Waker.join();
+	}
+
+	SECTION("Remove() tells if the file descriptor was still watched")
+	{
+		KPollInterruptor Readable;
+		KPollInterruptor Silent;
+		REQUIRE ( Readable.IsValid() );
+		REQUIRE ( Silent.IsValid()   );
+
+		std::atomic<int> iCalled { 0 };
+
+		KPoll Poll(chrono::milliseconds(20));
+
+		KPoll::Parameters Params;
+		Params.iEvents  = POLLIN;
+		Params.bOnce    = true;
+		Params.Callback = [&iCalled](int, uint16_t, std::size_t)
+		{
+			++iCalled;
+		};
+
+		Poll.Add(Readable.GetFD(), Params);
+		Poll.Add(Silent.GetFD(),   Params);
+
+		// an entry that did not trigger is still there, once
+		CHECK ( Poll.Remove(Silent.GetFD()) == true  );
+		CHECK ( Poll.Remove(Silent.GetFD()) == false );
+
+		// an entry that triggered was taken out by the watcher
+		Readable.Wake();
+
+		for (int i = 0; i < 2000 && iCalled == 0; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		CHECK ( iCalled == 1 );
+		CHECK ( Poll.Remove(Readable.GetFD()) == false );
+	}
+
+	SECTION("an event does not reach a new entry with the same fd number")
+	{
+		// Two descriptors trigger in the same poll. The callback of the one that is
+		// served first takes the other one out, empties it and adds it again, as a
+		// connection that ended and a new one that got its fd number. The event that
+		// is still pending for that number must not reach the new entry.
+		KPollInterruptor One;
+		KPollInterruptor Two;
+		REQUIRE ( One.IsValid() );
+		REQUIRE ( Two.IsValid() );
+
+		std::atomic<int> iTriggered { 0 };
+		std::atomic<int> iStale     { 0 };
+
+		KPoll Poll(chrono::milliseconds(20), /*bAutoStart=*/false);
+
+		KPoll::Parameters Params;
+		Params.iEvents  = POLLIN;
+		Params.bOnce    = true;
+		Params.Callback = [&](int fd, uint16_t, std::size_t)
+		{
+			++iTriggered;
+
+			auto& Other = (fd == One.GetFD()) ? Two : One;
+
+			Poll.Remove(Other.GetFD());
+			Other.Clear();
+
+			KPoll::Parameters Next;
+			Next.iEvents  = POLLIN;
+			Next.bOnce    = true;
+			Next.Callback = [&iStale](int, uint16_t, std::size_t)
+			{
+				++iStale;
+			};
+
+			Poll.Add(Other.GetFD(), Next);
+		};
+
+		Poll.Add(One.GetFD(), Params);
+		Poll.Add(Two.GetFD(), Params);
+
+		// both are readable when the watcher polls for the first time
+		One.Wake();
+		Two.Wake();
+		Poll.Start();
+
+		for (int i = 0; i < 2000 && iTriggered == 0; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		// a few more polls
+		kSleep(chrono::milliseconds(100));
+
+		CHECK ( iTriggered == 1 );
+		CHECK ( iStale     == 0 );
 	}
 }

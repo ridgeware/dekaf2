@@ -217,6 +217,8 @@ void KPoll::Add(int fd, Parameters Parms)
 
 		// a fresh entry is armed by default
 		Parms.bArmed = true;
+		// and no poll has seen it yet
+		Parms.bPolled = false;
 
 #ifdef __cpp_lib_map_try_emplace
 		m_FileDescriptors.insert_or_assign(fd, std::move(Parms));
@@ -249,7 +251,7 @@ void KPoll::Add(int fd, Parameters Parms)
 } // Add
 
 //-----------------------------------------------------------------------------
-void KPoll::Remove(int fd)
+bool KPoll::Remove(int fd)
 //-----------------------------------------------------------------------------
 {
 	{
@@ -258,7 +260,7 @@ void KPoll::Remove(int fd)
 		if (m_FileDescriptors.erase(fd) != 1)
 		{
 			kDebug(2, "cannot remove file descriptor {}: not found", fd);
-			return;
+			return false;
 		}
 
 		kDebug(2, "removed file descriptor {}", fd);
@@ -266,6 +268,8 @@ void KPoll::Remove(int fd)
 	}
 
 	m_Interruptor.Wake();
+
+	return true;
 
 } // Remove
 
@@ -319,13 +323,16 @@ void KPoll::BuildPollVec()
 
 	m_Fds.reserve(m_Fds.size() + m_FileDescriptors.size());
 
-	for (const auto& FileDescriptor : m_FileDescriptors)
+	for (auto& FileDescriptor : m_FileDescriptors)
 	{
 		if (!FileDescriptor.second.bArmed)
 		{
 			// disarmed (currently processed by a worker)
 			continue;
 		}
+
+		// the events of the next poll belong to this entry
+		FileDescriptor.second.bPolled = true;
 
 		// an fd without events is watched as well: poll() always reports POLLHUP,
 		// POLLERR and POLLNVAL, and the disconnect watch of KREST relies on that
@@ -363,6 +370,8 @@ void KPoll::DrainArmQueue()
 			// already in the poll vector
 			continue;
 		}
+
+		it->second.bPolled = true;
 
 		pollfd pfd{};
 		pfd.fd     = fd;
@@ -422,6 +431,15 @@ void KPoll::DispatchTriggered(int fd, uint16_t events)
 			// this fd is no more existing in the map - drop it from the poll vector
 			kDebug(2, "could not find fd {}", fd);
 			bRemoveFromVec = true;
+		}
+		else if (!it->second.bPolled)
+		{
+			// The entry was added after the poll vector was built: the event belongs
+			// to a previous use of this fd number, which the system gives to the next
+			// socket as soon as it is free. Add() has requested a new poll vector, the
+			// next poll reports what is pending for this entry.
+			kDebug(2, "fd {}: event for a previous use of the fd number, ignored", fd);
+			return;
 		}
 		else if (it->second.bOnce)
 		{

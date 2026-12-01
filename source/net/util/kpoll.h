@@ -155,6 +155,7 @@ public:
 		bool        bOnce      { false };  ///< trigger only once, or repeatedly?
 		bool        bRearm     { false };  ///< if set, the fd is disarmed (removed from the poll set) when it triggers, and stays in the registry until Arm() re-enables it - this serializes per-fd dispatch for a reactor that hands the work to a worker pool
 		bool        bArmed     { true  };  ///< internal: is this fd currently part of the poll set? (managed by KPoll, do not set)
+		bool        bPolled    { false };  ///< internal: was this entry part of a poll set since it was added? (managed by KPoll, do not set)
 	};
 
 	KPoll(KDuration Timeout = chrono::milliseconds(100), bool bAutoStart = true)
@@ -168,7 +169,9 @@ public:
 	/// add a file descriptor to watch
 	void Add(int fd, Parameters Parms);
 	/// remove a file descriptor from watch
-	void Remove(int fd);
+	/// @return false if the file descriptor is not watched. For one that was added with
+	/// bOnce that means that it triggered: its callback runs or has run.
+	bool Remove(int fd);
 	/// re-arm a file descriptor that was disarmed after a bRearm trigger - call this
 	/// once you are done processing the event, so the fd is watched again
 	void Arm(int fd);

@@ -9,6 +9,7 @@
 #include <dekaf2/util/cli/koptions.h>
 #include <dekaf2/web/objects/kwebobjects.h>
 #include <dekaf2/web/url/kmime.h>
+#include <dekaf2/web/url/kurl.h>
 #include <dekaf2/web/url/kurlencode.h>
 #include <dekaf2/http/protocol/khttp_header.h>
 #include <dekaf2/http/server/khttperror.h>
@@ -16,6 +17,7 @@
 #include <dekaf2/rest/framework/krestserver.h>
 #include <dekaf2/rest/framework/krestsession.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/system/filesystem/kfilewatch.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/io/readwrite/kreader.h>
 #include <dekaf2/io/readwrite/kwriter.h>
@@ -25,7 +27,9 @@
 #include <dekaf2/time/clock/ktime.h>
 // the string catalogs in strings/, embedded by dekaf2_embed_strings() in the CMake file
 #include <ktail_strings.h>
+#include <atomic>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -376,14 +380,10 @@ bool KTail::Resolve(KStringView sRelative, KString& sAbsolute) const
 	// relative to the root, and never above it. The page builds its paths with
 	// forward slashes on every platform
 	if (sRelative.starts_with('/')
-		|| sRelative == ".."
-		|| sRelative.starts_with("../")
-		|| sRelative.ends_with("/..")
-		|| sRelative.contains("/../")
+		|| !kIsSafeURLPath(sRelative)
 #if DEKAF2_IS_WINDOWS
-		// no backslashes and no drive letters from the request, kNormalizePath()
-		// would honor them
-		|| sRelative.find_first_of("\\:") != KStringView::npos
+		// no drive letters from the request, kNormalizePath() would honor them
+		|| sRelative.contains(':')
 #endif
 		)
 	{
@@ -671,9 +671,8 @@ void KTail::Tail(KRESTServer& HTTP)
 void KTail::TailLoop(KWebSocket& WebSocket, KString sPath)
 //-----------------------------------------------------------------------------
 {
-	// the read timeout is the poll interval: a frame from the page ends the wait
-	// early, a timeout looks at the file - and at the application, which cannot
-	// stop the server while this thread runs
+	// This thread only reads what the page sends. The read timeout is how often it
+	// looks at the application, which cannot stop the server while this thread runs.
 	WebSocket.SetReadTimeout(chrono::milliseconds(250));
 
 	// start with the last 16 KB, from the first complete line
@@ -684,8 +683,17 @@ void KTail::TailLoop(KWebSocket& WebSocket, KString sPath)
 	bool        bGone     = false;
 	KString     sPartial;
 
-	auto Poll = [&]() -> bool
+	// the state above: the file watch reports changes in its own thread
+	std::mutex        Mutex;
+	// a write to the page failed
+	std::atomic<bool> bFailed { false };
+
+	// sends what is new in the file - with bNewFile from its start, because another
+	// file took its place
+	auto Poll = [&](bool bNewFile) -> bool
 	{
+		std::lock_guard<std::mutex> Lock(Mutex);
+
 		KFileStat Stat(sPath);
 
 		if (!Stat.Exists())
@@ -701,7 +709,7 @@ void KTail::TailLoop(KWebSocket& WebSocket, KString sPath)
 		bGone = false;
 		auto iSize = Stat.Size();
 
-		if (iSize < iOffset)
+		if (iSize < iOffset || (bNewFile && bLive))
 		{
 			// rotated or truncated
 			iOffset = 0;
@@ -765,7 +773,36 @@ void KTail::TailLoop(KWebSocket& WebSocket, KString sPath)
 		return true;
 	};
 
-	if (!Poll())
+	// The watch first, then the content so far: what is written in between is seen by
+	// one of the two. The watch ends with this function, before the state above does.
+	KFileWatch Watch;
+
+	auto iWatch = Watch.AddFile(sPath, [&](KFileWatch::Event What, KStringViewZ)
+	{
+		switch (What)
+		{
+			case KFileWatch::Event::Created:
+				bFailed = !Poll(true) || bFailed;
+				break;
+
+			case KFileWatch::Event::Modified:
+			case KFileWatch::Event::Removed:
+				bFailed = !Poll(false) || bFailed;
+				break;
+
+			case KFileWatch::Event::Changed:
+			case KFileWatch::Event::Rescan:
+				// not sent for a file
+				break;
+		}
+	});
+
+	if (!iWatch)
+	{
+		kDebug(1, "cannot watch {}, looking at it every 250 ms instead: {}", sPath, Watch.GetLastError());
+	}
+
+	if (!Poll(false))
 	{
 		return;
 	}
@@ -781,7 +818,7 @@ void KTail::TailLoop(KWebSocket& WebSocket, KString sPath)
 		switch (WebSocket.GetReadState())
 		{
 			case KWebSocket::ReadState::Timeout:
-				if (m_App->IsQuitting() || !Poll())
+				if (m_App->IsQuitting() || bFailed || (!iWatch && !Poll(false)))
 				{
 					return;
 				}

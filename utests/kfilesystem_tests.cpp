@@ -1034,3 +1034,52 @@ TEST_CASE("kGetFilesystemLocation")
 	CHECK ( kGetFilesystemLocation(kFormat("{}{}missing{}file.txt", Dir.Name(), kDirSep, kDirSep)) == KFilesystemLocation::Unknown );
 #endif
 }
+
+TEST_CASE("kCopyFile keeps the copy independent")
+{
+	// a filesystem may share the data of the two files - the copy has to behave
+	// as if it was written byte by byte
+	KTempDir Dir;
+
+	auto sSource = kFormat("{}{}source.bin", Dir.Name(), kDirSep);
+	auto sCopy   = kFormat("{}{}copy.bin",   Dir.Name(), kDirSep);
+	auto sFresh  = kFormat("{}{}fresh.bin",  Dir.Name(), kDirSep);
+
+	KString sData(2 * 1024 * 1024, 'x');
+
+	for (std::size_t i = 0; i < sData.size(); i += 4099)
+	{
+		sData[i] = static_cast<char>('a' + (i % 26));
+	}
+
+	REQUIRE ( kWriteFile(sSource, sData) );
+	REQUIRE ( kWriteFile(sFresh, "x") );
+
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+
+	// compared outside of the macro, which would print both megabytes on a failure
+	bool bSame = kReadAll(sCopy) == sData;
+	CHECK ( bSame );
+
+	// a change of the copy leaves the source alone
+	REQUIRE ( kAppendFile(sCopy, "tail") );
+	CHECK   ( kFileSize(sCopy)   == sData.size() + 4 );
+	CHECK   ( kFileSize(sSource) == sData.size()     );
+	bSame = kReadAll(sSource) == sData;
+	CHECK ( bSame );
+
+	// over an existing file
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+	bSame = kReadAll(sCopy) == sData;
+	CHECK ( bSame );
+
+#ifndef DEKAF2_IS_WINDOWS
+	// the mode is the one of a new file, or the one of the source if that is asked for
+	REQUIRE ( kChangeMode(sSource, 0600) );
+	REQUIRE ( kRemoveFile(sCopy) );
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile) );
+	CHECK   ( KFileStat(sCopy).AccessMode() == KFileStat(sFresh).AccessMode() );
+	REQUIRE ( kCopyFile(sSource, sCopy, KCopyOptions::OverwriteExistingFile | KCopyOptions::KeepMode) );
+	CHECK   ( KFileStat(sCopy).AccessMode() == 0600 );
+#endif
+}

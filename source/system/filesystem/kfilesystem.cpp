@@ -71,6 +71,8 @@
 		#include <sys/mount.h> // statfs()
 	#else
 		#include <sys/vfs.h>   // statfs()
+		#include <sys/ioctl.h> // ioctl()
+		#include <linux/fs.h>  // FICLONE
 	#endif
 #endif
 
@@ -543,6 +545,46 @@ bool kRename (KStringViewZ sOldPath, KStringViewZ sNewPath)
 
 } // kRename
 
+#if DEKAF2_IS_LINUX && defined(FICLONE)
+
+namespace {
+
+//-----------------------------------------------------------------------------
+/// Have the filesystem share the data of a file with another file. Both are
+/// independent afterwards: the filesystem stores what is changed in either of them.
+/// It needs no time and no space for the copy. Only some filesystems can do it
+/// (XFS, Btrfs, bcachefs), and only for two files in the same filesystem.
+/// @param sFrom the file with the data
+/// @param sTo an existing file, which gets the data instead of its own
+/// @return false if the filesystem cannot do it - sTo is unchanged then
+bool CloneFileData (KStringViewZ sFrom, KStringViewZ sTo)
+//-----------------------------------------------------------------------------
+{
+	auto fdFrom = ::open(sFrom.c_str(), O_RDONLY | O_CLOEXEC);
+
+	if (fdFrom < 0)
+	{
+		return false;
+	}
+
+	auto fdTo    = ::open(sTo.c_str(), O_WRONLY | O_CLOEXEC);
+	auto bCloned = fdTo >= 0 && ::ioctl(fdTo, FICLONE, fdFrom) == 0;
+
+	if (fdTo >= 0)
+	{
+		::close(fdTo);
+	}
+
+	::close(fdFrom);
+
+	return bCloned;
+
+} // CloneFileData
+
+} // end of anonymous namespace
+
+#endif
+
 //-----------------------------------------------------------------------------
 bool kCopyFile (KStringViewZ sOldPath, KStringViewZ sNewPath, KCopyOptions Options)
 //-----------------------------------------------------------------------------
@@ -620,7 +662,20 @@ bool kCopyFile (KStringViewZ sOldPath, KStringViewZ sNewPath, KCopyOptions Optio
 		}
 	}
 
-	if (!OutFile.Write(InFile).Good())
+	bool bCloned { false };
+
+#if DEKAF2_IS_LINUX && defined(FICLONE)
+	// The output file exists now, empty and with the mode of a new file: it only
+	// gets the data. Where the filesystem cannot share data the bytes are copied.
+	bCloned = CloneFileData(sOldPath, sNewPath);
+
+	if (bCloned)
+	{
+		kDebug(2, "cloned {} to {}", sOldPath, sNewPath);
+	}
+#endif
+
+	if (!bCloned && !OutFile.Write(InFile).Good())
 	{
 		kDebug(1, "cannot write to output file: {}", sNewPath);
 		return false;

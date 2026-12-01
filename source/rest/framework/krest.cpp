@@ -112,19 +112,32 @@ void KREST::RESTServer::Session (std::unique_ptr<KIOStreamSocket>& Stream)
 	// keep a local copy of the socket for KSocketWatch
 	auto nativeSocket = Stream->GetNativeSocket();
 
+	// What this session shares with its callback in the socket watch. The callback
+	// captures one reference to it (and this), which keeps its std::function free
+	// of an allocation.
+	struct WatchState
+	{
+		KRESTServer&      Server;        // the request of this session
+		std::atomic<bool> bCallbackDone; // set by the callback as its last access to the session
+		bool              bWatched;      // the connection was added to the watch
+	};
+
+	WatchState Watch { RESTServer, { false }, false };
+
 	// we use a named lambda because we want compatibility with C++11, which needs
 	// a type for KScopeGuard..
-	auto namedLambdaGuard = [this, nativeSocket, &RESTServer]() noexcept
+	auto namedLambdaGuard = [this, nativeSocket, &Watch]() noexcept
 	{
-		if (m_Options.bPollForDisconnect)
+		// use the local copy of the socket fd for removal,
+		// as the Stream.GetNativeSocket() may already be -1
+		if (Watch.bWatched && !m_SocketWatch.Remove(nativeSocket))
 		{
-			// if the connection is already marked as disconnected
-			// it has already been removed from the watch
-			if (!RESTServer.IsDisconnected())
+			// The watch has taken the entry out, its callback runs or has run. The
+			// callback uses this session and the ID of this thread: wait until it
+			// is done before the session ends and the thread takes the next one.
+			while (!Watch.bCallbackDone)
 			{
-				// use the local copy of the socket fd for removal,
-				// as the Stream.GetNativeSocket() may already be -1
-				m_SocketWatch.Remove(nativeSocket);
+				kSleep(chrono::milliseconds(1));
 			}
 		}
 	};
@@ -137,9 +150,12 @@ void KREST::RESTServer::Session (std::unique_ptr<KIOStreamSocket>& Stream)
 		KPoll::Parameters Params;
 		Params.iParameter = kGetTid();
 		Params.bOnce      = true; // trigger only once - when the connection is gone it is gone
-		Params.Callback   = [this, &RESTServer](int fd, uint16_t events, std::size_t iParam)
+		Params.Callback   = [this, &Watch](int fd, uint16_t events, std::size_t iParam)
 		{
-			RESTServer.SetDisconnected();
+			// the session waits for this, also when the callback of the application throws
+			KAtScopeEnd( Watch.bCallbackDone = true );
+
+			Watch.Server.SetDisconnected();
 
 			if (m_Options.DisconnectCallback)
 			{
@@ -148,6 +164,7 @@ void KREST::RESTServer::Session (std::unique_ptr<KIOStreamSocket>& Stream)
 		};
 
 		m_SocketWatch.Add(nativeSocket, std::move(Params));
+		Watch.bWatched = true;
 	}
 
 	RESTServer.Accept

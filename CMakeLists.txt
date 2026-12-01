@@ -1748,6 +1748,7 @@ set (BITS_HEADERS
 	source/net/tcp/bits/kasiostream.h
 	source/net/udp/bits/kdatagramstreambuf.h
 	source/system/filesystem/bits/kfilesystem.h
+	source/system/filesystem/bits/kfilewatchsystem.h
 	source/system/process/bits/kbasepipe.h
 	source/system/process/bits/kbaseprocess.h
 	source/system/process/bits/kwindowsprocess.h
@@ -1963,6 +1964,7 @@ set(PUBLIC_HEADERS
 	source/rest/serving/kwebserver.h
 	source/rest/serving/kwebserverpermissions.h
 	source/system/filesystem/kfilesystem.h
+	source/system/filesystem/kfilewatch.h
 	source/system/os/kgetruntimestack.h
 	source/system/os/kheapmon.h
 	source/system/os/kservice.h
@@ -2268,6 +2270,10 @@ set (SOURCES
 	source/rest/serving/kwebserver.cpp
 	source/rest/serving/kwebserverpermissions.cpp
 	source/system/filesystem/kfilesystem.cpp
+	source/system/filesystem/kfilewatch.cpp
+	source/system/filesystem/bits/kfilewatch_linux.cpp
+	source/system/filesystem/bits/kfilewatch_macos.cpp
+	source/system/filesystem/bits/kfilewatch_windows.cpp
 	source/system/os/kgetruntimestack.cpp
 	source/system/os/kheapmon.cpp
 	source/system/os/kservice.cpp
@@ -2547,8 +2553,9 @@ if (IS_LINUX)
 endif()
 
 if (IS_MACOS)
-	# we need the core foundation framework for the locale retrieval on MacOS
-	set (MACOS_FRAMEWORKS "-framework Foundation")
+	# we need the core foundation framework for the locale retrieval on MacOS,
+	# and the core services for the file system events of KFileWatch
+	set (MACOS_FRAMEWORKS "-framework Foundation" "-framework CoreServices")
 endif()
 
 if (IS_WINDOWS)

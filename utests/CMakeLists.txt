@@ -67,6 +67,7 @@ set (USOURCES
 	keraseremove_tests.cpp
 	kexception_tests.cpp
 	kfilesystem_tests.cpp
+	kfilewatch_tests.cpp
 	kfindsetofchars_tests.cpp
 	kformat_tests.cpp
 	kformtable_tests.cpp

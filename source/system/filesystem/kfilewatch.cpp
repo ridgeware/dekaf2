@@ -1,0 +1,626 @@
+/*
+ //
+ // DEKAF(tm): Lighter, Faster, Smarter (tm)
+ //
+ // Copyright (c) 2026, Ridgeware, Inc.
+ //
+ // +-------------------------------------------------------------------------+
+ // | /\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\|
+ // |/+---------------------------------------------------------------------+/|
+ // |/|                                                                     |/|
+ // |\|  ** THIS NOTICE MUST NOT BE REMOVED FROM THE SOURCE CODE MODULE **  |\|
+ // |/|                                                                     |/|
+ // |\|   OPEN SOURCE LICENSE                                               |\|
+ // |/|                                                                     |/|
+ // |\|   Permission is hereby granted, free of charge, to any person       |\|
+ // |/|   obtaining a copy of this software and associated                  |/|
+ // |\|   documentation files (the "Software"), to deal in the              |\|
+ // |/|   Software without restriction, including without limitation        |/|
+ // |\|   the rights to use, copy, modify, merge, publish,                  |\|
+ // |/|   distribute, sublicense, and/or sell copies of the Software,       |/|
+ // |\|   and to permit persons to whom the Software is furnished to        |\|
+ // |/|   do so, subject to the following conditions:                       |/|
+ // |\|                                                                     |\|
+ // |/|   The above copyright notice and this permission notice shall       |/|
+ // |\|   be included in all copies or substantial portions of the          |\|
+ // |/|   Software.                                                         |/|
+ // |\|                                                                     |\|
+ // |/|   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY         |/|
+ // |\|   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE        |\|
+ // |/|   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR           |/|
+ // |\|   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS        |\|
+ // |/|   OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR          |/|
+ // |\|   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR        |\|
+ // |/|   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE         |/|
+ // |\|   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.            |\|
+ // |/|                                                                     |/|
+ // |/+---------------------------------------------------------------------+/|
+ // |\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/ |
+ // +-------------------------------------------------------------------------+
+ */
+
+#include <dekaf2/system/filesystem/kfilewatch.h>
+#include <dekaf2/system/filesystem/bits/kfilewatchsystem.h>
+#include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/core/format/kformat.h>
+#include <dekaf2/core/logging/klog.h>
+#include <dekaf2/threading/execution/kthreads.h>
+#include <dekaf2/time/clock/ktime.h>
+#include <algorithm>
+#include <atomic>
+#include <utility>
+
+DEKAF2_NAMESPACE_BEGIN
+
+namespace {
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// what is remembered about a path, to tell what happened to it
+struct PathState
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+	bool      bExists { false };
+	uint64_t  iInode  { 0 };
+	uint64_t  iSize   { 0 };
+	KUnixTime tModified;
+
+	/// the state of a path right now
+	static PathState Of(KStringViewZ sPath)
+	{
+		PathState State;
+		KFileStat Stat(sPath);
+
+		if (Stat.Exists())
+		{
+			State.bExists   = true;
+			State.iInode    = Stat.Inode();
+			State.iSize     = Stat.Size();
+			State.tModified = Stat.ModificationTime();
+		}
+
+		return State;
+	}
+
+	/// @return false if nothing happened between the two states, else What is set
+	static bool Compare(const PathState& Before, const PathState& Now, KFileWatch::Event& What)
+	{
+		if (!Before.bExists && !Now.bExists)
+		{
+			return false;
+		}
+
+		if (!Now.bExists)
+		{
+			What = KFileWatch::Event::Removed;
+		}
+		else if (!Before.bExists || Before.iInode != Now.iInode)
+		{
+			// also another file under the same name
+			What = KFileWatch::Event::Created;
+		}
+		else if (Before.iSize != Now.iSize || Before.tModified != Now.tModified)
+		{
+			What = KFileWatch::Event::Modified;
+		}
+		else
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+}; // PathState
+
+//-----------------------------------------------------------------------------
+/// a path without separators at its end - but not without the one after a drive
+/// letter of Windows, "C:" is another directory than "C:\"
+KString TrimPath(KStringView sPath)
+//-----------------------------------------------------------------------------
+{
+	while (sPath.size() > 1
+	       && detail::kAllowedDirSep.contains(sPath.back())
+	       && sPath.back() != ':'
+	       && sPath[sPath.size() - 2] != ':')
+	{
+		sPath.remove_suffix(1);
+	}
+
+	return sPath;
+
+} // TrimPath
+
+//-----------------------------------------------------------------------------
+/// the entries of a directory with their states
+KUnorderedMap<KString, PathState> ReadEntries(const KString& sDirectory)
+//-----------------------------------------------------------------------------
+{
+	KUnorderedMap<KString, PathState> Entries;
+
+	KDirectory Directory(sDirectory);
+
+	for (const auto& Entry : Directory)
+	{
+		Entries.insert({ Entry.Filename(), PathState::Of(kFormat("{}{}{}", sDirectory, kDirSep, Entry.Filename())) });
+	}
+
+	return Entries;
+
+} // ReadEntries
+
+} // end of anonymous namespace
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// One watch of the user. After it is added, its state is only used by the thread
+/// that calls the callbacks.
+struct KFileWatch::Watch
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+	Kind              What       { Kind::Tree };
+	Callback          Notify;
+	KString           sPath;                // the tree, the file or the directory, without separators at the end
+	KString           sDirectory;           // the directory that the system part watches for it
+	KString           sReported;            // File: its path as the system part reports it
+	Handle            iFeed      { 0 };     // the watch of the system part
+	std::atomic<bool> bRemoved   { false }; // set by Remove(), no callback starts afterwards
+	PathState         File;                 // File: its state
+	KUnorderedMap<KString, PathState> Entries; // Directory: the states of its entries
+
+	/// calls the callback, unless the watch was removed meanwhile
+	void Tell(Event What, KStringViewZ sPath) const
+	{
+		if (!bRemoved)
+		{
+			Notify(What, sPath);
+		}
+	}
+
+}; // Watch
+
+//-----------------------------------------------------------------------------
+KFileWatch::KFileWatch() = default;
+//-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+KFileWatch::~KFileWatch()
+//-----------------------------------------------------------------------------
+{
+	// the system part reports into this object - end it first
+	m_System.reset();
+
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+		m_bStop = true;
+	}
+
+	m_Wakeup.notify_all();
+
+	if (m_Thread.joinable())
+	{
+		m_Thread.join();
+	}
+
+} // dtor
+
+//-----------------------------------------------------------------------------
+KFileWatch::Handle KFileWatch::AddTree(KStringViewZ sPath, Callback Notify)
+//-----------------------------------------------------------------------------
+{
+	return Add(Kind::Tree, sPath, std::move(Notify));
+
+} // AddTree
+
+//-----------------------------------------------------------------------------
+KFileWatch::Handle KFileWatch::AddFile(KStringViewZ sPath, Callback Notify)
+//-----------------------------------------------------------------------------
+{
+	return Add(Kind::File, sPath, std::move(Notify));
+
+} // AddFile
+
+//-----------------------------------------------------------------------------
+KFileWatch::Handle KFileWatch::AddDirectory(KStringViewZ sPath, Callback Notify)
+//-----------------------------------------------------------------------------
+{
+	return Add(Kind::Directory, sPath, std::move(Notify));
+
+} // AddDirectory
+
+//-----------------------------------------------------------------------------
+KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notify)
+//-----------------------------------------------------------------------------
+{
+	if (!Notify)
+	{
+		SetError("no callback for the watch");
+		return 0;
+	}
+
+	auto NewWatch = std::make_shared<Watch>();
+
+	NewWatch->What   = What;
+	NewWatch->Notify = std::move(Notify);
+	NewWatch->sPath  = TrimPath(sPath);
+
+	switch (What)
+	{
+		case Kind::Tree:
+		case Kind::Directory:
+			NewWatch->sDirectory = NewWatch->sPath;
+			break;
+
+		case Kind::File:
+			// A file is watched through its directory: that also works for a file that
+			// does not exist yet, and for one that is replaced by another.
+			NewWatch->sDirectory = TrimPath(kDirname(NewWatch->sPath));
+			NewWatch->sReported  = kFormat("{}{}{}", NewWatch->sDirectory, kDirSep, kBasename(NewWatch->sPath));
+			break;
+	}
+
+	auto bRecursive = What == Kind::Tree;
+
+	std::lock_guard<std::mutex> Change(m_ChangeMutex);
+
+	Handle iFeed    { 0 };
+	bool   bNewFeed { false };
+
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		if (!m_System)
+		{
+			m_System = detail::KFileWatchSystem::Create([this](Handle iFeed, Event What, KString sPath)
+			{
+				Enqueue(iFeed, What, std::move(sPath));
+			});
+		}
+
+		if (!m_Thread.joinable())
+		{
+			m_Thread = kMakeThread(KThreadName("filewatch"), &KFileWatch::Dispatch, this);
+		}
+
+		if (!bRecursive)
+		{
+			// files and entries of one directory share its watch
+			auto it = m_DirectoryFeeds.find(NewWatch->sDirectory);
+
+			if (it != m_DirectoryFeeds.end())
+			{
+				iFeed = it->second;
+			}
+		}
+
+		if (!iFeed)
+		{
+			// known before the system part starts to report
+			iFeed    = ++m_iLastHandle;
+			bNewFeed = true;
+			m_Feeds.insert({ iFeed, std::vector<Handle>{} });
+		}
+	}
+
+	if (bNewFeed)
+	{
+		KString sError;
+
+		// not under the mutex: the system part reports from its own threads, which take it
+		if (!m_System->Add(iFeed, NewWatch->sDirectory, bRecursive, sError))
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_Mutex);
+				m_Feeds.erase(iFeed);
+			}
+
+			SetError(sError);
+			return 0;
+		}
+	}
+
+	Handle iWatch { 0 };
+
+	{
+		// The state is taken under the mutex, and after the system part watches: a
+		// change from here on waits as a report until this watch is known, and is then
+		// compared with this state.
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		switch (What)
+		{
+			case Kind::Tree:
+				break;
+
+			case Kind::File:
+				NewWatch->File = PathState::Of(NewWatch->sPath);
+				break;
+
+			case Kind::Directory:
+				NewWatch->Entries = ReadEntries(NewWatch->sDirectory);
+				break;
+		}
+
+		iWatch          = bRecursive ? iFeed : ++m_iLastHandle;
+		NewWatch->iFeed = iFeed;
+
+		m_Watches.insert({ iWatch, NewWatch });
+		m_Feeds.find(iFeed)->second.push_back(iWatch);
+
+		if (bNewFeed && !bRecursive)
+		{
+			m_DirectoryFeeds.insert({ NewWatch->sDirectory, iFeed });
+		}
+	}
+
+	kDebug(2, "watch {}: {}", iWatch, sPath);
+
+	return iWatch;
+
+} // Add
+
+//-----------------------------------------------------------------------------
+bool KFileWatch::Remove(Handle iWatch)
+//-----------------------------------------------------------------------------
+{
+	bool bFound { false };
+
+	{
+		std::lock_guard<std::mutex> Change(m_ChangeMutex);
+
+		Handle iFeedToEnd { 0 };
+
+		{
+			std::lock_guard<std::mutex> Lock(m_Mutex);
+
+			auto it = m_Watches.find(iWatch);
+
+			if (it != m_Watches.end())
+			{
+				auto Removed = it->second;
+
+				// from now on no callback of this watch starts
+				Removed->bRemoved = true;
+				m_Watches.erase(it);
+				bFound = true;
+
+				auto itFeed = m_Feeds.find(Removed->iFeed);
+
+				if (itFeed != m_Feeds.end())
+				{
+					auto& Fed = itFeed->second;
+
+					Fed.erase(std::remove(Fed.begin(), Fed.end(), iWatch), Fed.end());
+
+					if (Fed.empty())
+					{
+						// it was the last watch that the system part fed with this one
+						iFeedToEnd = Removed->iFeed;
+						m_Feeds.erase(itFeed);
+
+						if (Removed->What != Kind::Tree)
+						{
+							m_DirectoryFeeds.erase(Removed->sDirectory);
+						}
+					}
+				}
+			}
+		}
+
+		if (iFeedToEnd)
+		{
+			// not under the mutex: the system part waits for its reports, which take it
+			m_System->Remove(iFeedToEnd);
+		}
+	}
+
+	if (!bFound)
+	{
+		return SetError(kFormat("unknown watch {}", iWatch));
+	}
+
+	if (std::this_thread::get_id() != m_Thread.get_id())
+	{
+		// wait for a callback of this watch that runs right now
+		std::unique_lock<std::mutex> Lock(m_Mutex);
+
+		m_CallbackDone.wait(Lock, [this, iWatch]()
+		{
+			return m_iRunning != iWatch;
+		});
+	}
+
+	kDebug(2, "watch {}: removed", iWatch);
+
+	return true;
+
+} // Remove
+
+//-----------------------------------------------------------------------------
+void KFileWatch::Enqueue(Handle iFeed, Event What, KString sPath)
+//-----------------------------------------------------------------------------
+{
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+		m_Reports.push_back({ iFeed, What, std::move(sPath) });
+	}
+
+	m_Wakeup.notify_one();
+
+} // Enqueue
+
+//-----------------------------------------------------------------------------
+void KFileWatch::Deliver(Watch& Target, const Report& Next)
+//-----------------------------------------------------------------------------
+{
+	switch (Target.What)
+	{
+		case Kind::Tree:
+			Target.Tell(Next.What, Next.sPath);
+			break;
+
+		case Kind::File:
+			// the report only says where to look - what happened shows the comparison
+			if (Next.What == Event::Rescan || Next.sPath == Target.sReported)
+			{
+				auto  Now = PathState::Of(Target.sPath);
+				Event What { Event::Modified };
+
+				if (PathState::Compare(Target.File, Now, What))
+				{
+					Target.File = Now;
+					Target.Tell(What, Target.sPath);
+				}
+			}
+			break;
+
+		case Kind::Directory:
+		{
+			std::vector<std::pair<Event, KString>> Events;
+
+			if (Next.What == Event::Rescan)
+			{
+				// reports were lost, or the directory itself is gone: compare all entries
+				auto Now = ReadEntries(Target.sDirectory);
+
+				for (const auto& Entry : Target.Entries)
+				{
+					if (Now.find(Entry.first) == Now.end())
+					{
+						Events.emplace_back(Event::Removed, kFormat("{}{}{}", Target.sDirectory, kDirSep, Entry.first));
+					}
+				}
+
+				for (const auto& Entry : Now)
+				{
+					auto  it = Target.Entries.find(Entry.first);
+					Event What { Event::Modified };
+
+					if (PathState::Compare(it == Target.Entries.end() ? PathState{} : it->second, Entry.second, What))
+					{
+						Events.emplace_back(What, kFormat("{}{}{}", Target.sDirectory, kDirSep, Entry.first));
+					}
+				}
+
+				Target.Entries = std::move(Now);
+			}
+			else if (Next.sPath.size() > Target.sDirectory.size() + 1
+			         && Next.sPath.starts_with(Target.sDirectory)
+			         && Next.sPath[Target.sDirectory.size()] == kDirSep)
+			{
+				// an entry of the directory
+				KString sName = Next.sPath.substr(Target.sDirectory.size() + 1);
+
+				auto  Now = PathState::Of(Next.sPath);
+				auto  it  = Target.Entries.find(sName);
+				Event What { Event::Modified };
+
+				if (PathState::Compare(it == Target.Entries.end() ? PathState{} : it->second, Now, What))
+				{
+					if (it != Target.Entries.end())
+					{
+						Target.Entries.erase(it);
+					}
+
+					if (Now.bExists)
+					{
+						Target.Entries.insert({ std::move(sName), Now });
+					}
+
+					Events.emplace_back(What, Next.sPath);
+				}
+			}
+
+			for (const auto& Happened : Events)
+			{
+				Target.Tell(Happened.first, Happened.second);
+			}
+
+			break;
+		}
+	}
+
+} // Deliver
+
+//-----------------------------------------------------------------------------
+void KFileWatch::Dispatch()
+//-----------------------------------------------------------------------------
+{
+	for (;;)
+	{
+		Report              Next;
+		std::vector<Handle> Fed;
+
+		{
+			std::unique_lock<std::mutex> Lock(m_Mutex);
+
+			m_Wakeup.wait(Lock, [this]()
+			{
+				return m_bStop || !m_Reports.empty();
+			});
+
+			if (m_bStop)
+			{
+				return;
+			}
+
+			Next = std::move(m_Reports.front());
+			m_Reports.pop_front();
+
+			auto it = m_Feeds.find(Next.iFeed);
+
+			if (it != m_Feeds.end())
+			{
+				Fed = it->second;
+			}
+
+			// else the watch was removed while the report waited
+		}
+
+		for (auto iWatch : Fed)
+		{
+			std::shared_ptr<Watch> Target;
+
+			{
+				std::lock_guard<std::mutex> Lock(m_Mutex);
+
+				auto it = m_Watches.find(iWatch);
+
+				if (it == m_Watches.end())
+				{
+					// removed by a callback before this one
+					continue;
+				}
+
+				// the copy keeps the watch alive when its callback removes it
+				Target     = it->second;
+				m_iRunning = iWatch;
+			}
+
+			// an exception from a callback must not end this thread
+			DEKAF2_TRY
+			{
+				Deliver(*Target, Next);
+			}
+			DEKAF2_CATCH (const std::exception& ex)
+			{
+				kException(ex);
+			}
+			DEKAF2_CATCH (...)
+			{
+				kUnknownException();
+			}
+
+			// what the callback captured may end here, not under the mutex
+			Target.reset();
+
+			{
+				std::lock_guard<std::mutex> Lock(m_Mutex);
+				m_iRunning = 0;
+			}
+
+			m_CallbackDone.notify_all();
+		}
+	}
+
+} // Dispatch
+
+DEKAF2_NAMESPACE_END

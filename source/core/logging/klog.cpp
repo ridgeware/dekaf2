@@ -56,6 +56,7 @@
 #include <dekaf2/core/logging/kredact.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <dekaf2/system/filesystem/kfilewatch.h>
 #include <dekaf2/http/server/kcgistream.h>
 #include <mutex>
 #include <iostream>
@@ -246,6 +247,12 @@ KLog::~KLog()
 {
 	// we need the dtor in the cpp, as otherwise the compiler would not have
 	// access to KLogWriter / KLogSerializer type information..
+
+	if (m_iFlagWatch)
+	{
+		// the shared file watch lives on, and would call into this object
+		KFileWatch::Shared().Remove(m_iFlagWatch);
+	}
 
 } // dtor
 
@@ -830,6 +837,12 @@ bool KLog::SetDebugFlag(KStringView sFlagfile)
 
 	m_sFlagfile = sFlagfile;
 
+	if (m_bWatchFlag)
+	{
+		// the watch follows the new flag file
+		WatchDebugFlag(true);
+	}
+
 	// Because the debug flag file might have changed, we must FORCE a refresh of the log level,
 	// even if it now points to an OLD file (the timestamp on the file is not relevant if we just
 	// switched to it):
@@ -838,6 +851,46 @@ bool KLog::SetDebugFlag(KStringView sFlagfile)
 	return true;
 
 } // SetDebugFlag
+
+//---------------------------------------------------------------------------
+bool KLog::WatchDebugFlag(bool bYesNo/*=true*/)
+//---------------------------------------------------------------------------
+{
+	// one change of the watch at a time
+	static std::mutex s_WatchMutex;
+	std::lock_guard<std::mutex> Lock(s_WatchMutex);
+
+	m_bWatchFlag = bYesNo;
+
+	if (m_iFlagWatch)
+	{
+		// This waits for a check that the watch runs right now. Never call it from
+		// CheckDebugFlag(): the check would wait for itself in another thread.
+		KFileWatch::Shared().Remove(m_iFlagWatch);
+		m_iFlagWatch = 0;
+	}
+
+	if (!bYesNo)
+	{
+		return true;
+	}
+
+	// the regular check stays, it also looks at the log file, and at a flag file
+	// whose directory did not exist when the watch was asked for
+	m_iFlagWatch = KFileWatch::Shared().AddFile(GetDebugFlag(), [this](KFileWatch::Event, KStringViewZ)
+	{
+		CheckDebugFlag();
+	});
+
+	if (!m_iFlagWatch)
+	{
+		kDebug(1, "cannot watch the flag file {}: {}", GetDebugFlag(), KFileWatch::Shared().GetLastError());
+		return false;
+	}
+
+	return true;
+
+} // WatchDebugFlag
 
 //---------------------------------------------------------------------------
 void KLog::CheckDebugFlag(bool bForce/*=false*/)

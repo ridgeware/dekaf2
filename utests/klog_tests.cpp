@@ -5,6 +5,8 @@
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
 #include <dekaf2/io/readwrite/kreader.h>
+#include <dekaf2/system/os/ksystem.h>
+#include <dekaf2/time/duration/kduration.h>
 
 using namespace dekaf2;
 
@@ -301,6 +303,79 @@ TEST_CASE("KLog follows a replaced log file")
 	Log.SetLevel(RestoreLevel);
 }
 #endif
+
+TEST_CASE("KLog watches its flag file")
+{
+	// with the watch a change of the flag file takes effect at once, and not only with
+	// the regular check every five seconds
+	KTempDir TmpDir;
+	auto sLogFile  = kFormat("{}{}klog-watch.log", TmpDir.Name(), kDirSep);
+	auto sFlagFile = kFormat("{}{}klog-watch.dbg", TmpDir.Name(), kDirSep);
+
+	auto&   Log          = KLog::getInstance();
+	auto    RestoreMode  = Log.GetMode();
+	auto    RestoreLevel = Log.GetLevel();
+	KString sRestoreLog  = Log.GetDebugLog();
+	KString sRestoreFlag = Log.GetDebugFlag();
+	KString sEnvLog      = kGetEnv("DEKAFLOG");
+	KString sEnvFlag     = kGetEnv("DEKAFDBG");
+
+	// a new flag file makes KLog return to its defaults first, which come from the
+	// environment - keep them inside of the test directory
+	kSetEnv("DEKAFLOG", sLogFile);
+	kSetEnv("DEKAFDBG", sFlagFile);
+
+	// quiet and into the test directory before anything else, the switches below log
+	Log.SetLevel(0);
+	Log.SetDebugLog(sLogFile);
+	// the check only runs in server mode
+	Log.SetMode(KLog::SERVER);
+	Log.SetDebugFlag(sFlagFile);
+
+	REQUIRE ( Log.WatchDebugFlag(true) );
+	REQUIRE ( kWriteFile(sFlagFile, "2\n") );
+
+	for (int i = 0; i < 2000 && Log.GetLevel() != 2; ++i)
+	{
+		kSleep(chrono::milliseconds(1));
+	}
+
+	CHECK ( Log.GetLevel() == 2 );
+
+	// and another change
+	REQUIRE ( kWriteFile(sFlagFile, "1\n") );
+
+	for (int i = 0; i < 2000 && Log.GetLevel() != 1; ++i)
+	{
+		kSleep(chrono::milliseconds(1));
+	}
+
+	CHECK ( Log.GetLevel() == 1 );
+	CHECK ( Log.WatchDebugFlag(false) );
+
+	if (sEnvLog.empty())
+	{
+		kUnsetEnv("DEKAFLOG");
+	}
+	else
+	{
+		kSetEnv("DEKAFLOG", sEnvLog);
+	}
+
+	if (sEnvFlag.empty())
+	{
+		kUnsetEnv("DEKAFDBG");
+	}
+	else
+	{
+		kSetEnv("DEKAFDBG", sEnvFlag);
+	}
+
+	Log.SetMode(RestoreMode);
+	Log.SetDebugFlag(sRestoreFlag);
+	Log.SetDebugLog(sRestoreLog);
+	Log.SetLevel(RestoreLevel);
+}
 
 TEST_CASE("KLogDatedFileWriter")
 {

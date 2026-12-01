@@ -473,6 +473,21 @@ public:
 #endif
 
 	//---------------------------------------------------------------------------
+	/// Watch the flag file with KFileWatch::Shared(): a change of the flag file then
+	/// takes effect at once, and not only with the next regular check. Off by default.
+	/// The directory of the flag file has to exist. Starts the threads of the shared
+	/// file watch.
+	/// @param bYesNo true to watch the flag file, false to end the watch
+	/// @return false if the flag file cannot be watched
+	bool WatchDebugFlag(bool bYesNo = true)
+	//---------------------------------------------------------------------------
+#ifdef DEKAF2_WITH_KLOG
+	;
+#else
+	{ return false; }
+#endif
+
+	//---------------------------------------------------------------------------
 	/// Gets the file name of the flag file.
 	DEKAF2_NODISCARD
 	inline KStringViewZ GetDebugFlag() const
@@ -827,6 +842,10 @@ private:
 	std::size_t m_iDatedMaxSize   { npos };
 	std::size_t m_iDatedRotations { npos };
 	KUnixTime m_sTimestampFlagfile;
+	// the watch of the flag file in KFileWatch::Shared(), 0 if there is none
+	std::size_t m_iFlagWatch { 0 };
+	// whether WatchDebugFlag() asked for a watch - it follows a new flag file then
+	bool m_bWatchFlag { false };
 	std::unique_ptr<KLogSerializer> m_Serializer;
 	std::unique_ptr<KLogWriter> m_Logger;
 	std::shared_ptr<KLogWriter> m_Mirror;

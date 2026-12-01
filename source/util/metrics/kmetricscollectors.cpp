@@ -132,7 +132,9 @@ KMetricsCollectors::Process KMetricsCollectors::GetProcess()
 
 	PROCESS_MEMORY_COUNTERS Memory;
 
-	if (::K32GetProcessMemoryInfo(::GetCurrentProcess(), &Memory, sizeof(Memory)))
+	// not K32GetProcessMemoryInfo(): psapi.h only declares that name for Windows 7 and
+	// newer targets, and maps this one to it there
+	if (::GetProcessMemoryInfo(::GetCurrentProcess(), &Memory, sizeof(Memory)))
 	{
 		Values.iResidentBytes = Memory.WorkingSetSize;
 		Values.iVirtualBytes  = Memory.PagefileUsage;

@@ -116,24 +116,16 @@ void KREST::RESTServer::Session (std::unique_ptr<KIOStreamSocket>& Stream)
 	// a type for KScopeGuard..
 	auto namedLambdaGuard = [this, nativeSocket, &RESTServer]() noexcept
 	{
-		// get out of here if the tcp server is shutting down - otherwise
-		// UBSAN complains about accessing the derived class, which is no
-		// more existing
-		if (!KTCPServer::IsShuttingDown())
+		if (m_Options.bPollForDisconnect)
 		{
-			if (m_Options.bPollForDisconnect)
+			// if the connection is already marked as disconnected
+			// it has already been removed from the watch
+			if (!RESTServer.IsDisconnected())
 			{
-				// if the connection is already marked as disconnected
-				// it has already been removed from the watch
-				if (!RESTServer.IsDisconnected())
-				{
-					// use the local copy of the socket fd for removal,
-					// as the Stream.GetNativeSocket() may already be -1
-					m_SocketWatch.Remove(nativeSocket);
-				}
+				// use the local copy of the socket fd for removal,
+				// as the Stream.GetNativeSocket() may already be -1
+				m_SocketWatch.Remove(nativeSocket);
 			}
-
-			RESTServer.Disconnect();
 		}
 	};
 
@@ -147,14 +139,11 @@ void KREST::RESTServer::Session (std::unique_ptr<KIOStreamSocket>& Stream)
 		Params.bOnce      = true; // trigger only once - when the connection is gone it is gone
 		Params.Callback   = [this, &RESTServer](int fd, uint16_t events, std::size_t iParam)
 		{
-			if (!KTCPServer::IsShuttingDown())
-			{
-				RESTServer.SetDisconnected();
+			RESTServer.SetDisconnected();
 
-				if (m_Options.DisconnectCallback)
-				{
-					m_Options.DisconnectCallback(iParam);
-				}
+			if (m_Options.DisconnectCallback)
+			{
+				m_Options.DisconnectCallback(iParam);
 			}
 		};
 
@@ -231,14 +220,16 @@ KREST::~KREST()
 		KMetricsCollectors::RemoveThreadPool(m_Metrics->GetMetrics(), m_sMetricsPool);
 	}
 
+	if (m_Server)
+	{
+		// The socket watch runs until the sessions have ended: a client that
+		// disconnects meanwhile still ends its request.
+		m_Server->Stop();
+	}
+
 	if (m_SocketWatch)
 	{
 		m_SocketWatch->Stop();
-	}
-
-	if (m_Server)
-	{
-		m_Server->Stop();
 	}
 
 } // dtor
@@ -263,7 +254,7 @@ bool KREST::RealExecute(const Options& Options, const KRESTRoutes& Routes, KStre
 
 	return bRet;
 
-} // Execute
+} // RealExecute
 
 namespace {
 
@@ -347,6 +338,10 @@ bool KREST::ExecuteRequest(const Options& Options, const KRESTRoutes& Routes)
 						}
 					}
 				}
+
+				// The sessions of a server from a previous call use the socket watch
+				// and the websocket server that are replaced below. This waits for them.
+				m_Server.reset();
 
 				// port 0 lets the OS pick a free port, see GetPort()
 				uint16_t iPort = Options.iPort;
@@ -456,6 +451,9 @@ bool KREST::ExecuteRequest(const Options& Options, const KRESTRoutes& Routes)
 				KLog::getInstance().SetMode(KLog::SERVER);
 				kDebug(1, "starting standalone HTTP server on socket file {}...", Options.sSocketFile);
 				Options.Out       = KRESTServer::HTTP;
+				// The sessions of a server from a previous call use the socket watch
+				// and the websocket server that are replaced below. This waits for them.
+				m_Server.reset();
 				m_SocketWatch     = std::make_unique<KSocketWatch>(chrono::milliseconds(250));
 				m_WebSocketServer = std::make_unique<KWebSocketServer>(GetWebSocketOptions(Options));
 				m_Server          = std::make_unique<RESTServer>(Options,

@@ -1016,6 +1016,74 @@ TEST_CASE("KREST streamed answer without a body")
 	CHECK ( sBody == "ok" );
 }
 
+TEST_CASE("KREST second Execute")
+{
+	// A second Execute() of the same object replaces the server, and with it the
+	// objects that the sessions of the first server use. It has to wait for these
+	// sessions before.
+
+	std::atomic<bool> bRouteEntered { false };
+	std::atomic<bool> bRouteDone    { false };
+
+	KRESTRoutes Routes;
+
+	Routes.AddRoute({ KHTTPMethod::GET, false, "/slow", [&](KRESTServer& http)
+	{
+		bRouteEntered = true;
+		kSleep(chrono::milliseconds(200));
+		http.Response.Headers.Set(KHTTPHeader::CONTENT_TYPE, KMIME::TEXT_PLAIN);
+		http.SetRawOutput("ok");
+		bRouteDone = true;
+	}});
+
+	KREST::Options Options;
+	Options.Type                 = KREST::HTTP;
+	Options.iPort                = 0;
+	Options.sBindAddress         = "127.0.0.1";
+	Options.bBlocking            = false;
+	Options.bCreateEphemeralCert = false;
+	Options.bPollForDisconnect   = true; // the sessions use the socket watch
+
+	KREST REST;
+	REQUIRE ( REST.Execute(Options, Routes) );
+
+	// sends a request that closes the connection after its response
+	auto Request = [&](KTCPStream& Stream)
+	{
+		Stream.Write("GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").Flush();
+	};
+
+	// reads the status line of the response
+	auto Status = [](KTCPStream& Stream) -> KString
+	{
+		KString sLine;
+		Stream.ReadLine(sLine);
+		return sLine;
+	};
+
+	KTCPStream First(KTCPEndPoint(kFormat("127.0.0.1:{}", REST.GetPort())), KStreamOptions(chrono::seconds(2)));
+	REQUIRE ( First.is_open() );
+	Request(First);
+
+	for (int i = 0; i < 2000 && !bRouteEntered; ++i)
+	{
+		kSleep(chrono::milliseconds(1));
+	}
+
+	REQUIRE ( bRouteEntered );
+
+	// the session of the first server is in its route now
+	REQUIRE ( REST.Execute(Options, Routes) );
+	CHECK   ( bRouteDone );
+	CHECK   ( Status(First).starts_with("HTTP/1.1 200") );
+
+	// the second server answers
+	KTCPStream Second(KTCPEndPoint(kFormat("127.0.0.1:{}", REST.GetPort())), KStreamOptions(chrono::seconds(2)));
+	REQUIRE ( Second.is_open() );
+	Request(Second);
+	CHECK   ( Status(Second).starts_with("HTTP/1.1 200") );
+}
+
 #ifdef DEKAF2_IS_LINUX
 // needs /dev/full, which only Linux has
 TEST_CASE("KREST aborted compression cache pass")

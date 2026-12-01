@@ -1163,7 +1163,7 @@ bool KTCPServer::Start(KDuration Timeout, bool bBlock)
 } // Start
 
 //-----------------------------------------------------------------------------
-bool KTCPServer::Stop()
+bool KTCPServer::StopAccepting()
 //-----------------------------------------------------------------------------
 {
 	// stop renewal checks before taking down the server - the manager would
@@ -1272,6 +1272,29 @@ bool KTCPServer::Stop()
 
 	return true;
 
+} // StopAccepting
+
+//-----------------------------------------------------------------------------
+bool KTCPServer::Stop(bool bWaitForSessions)
+//-----------------------------------------------------------------------------
+{
+	auto bStopped = StopAccepting();
+
+	if (!bWaitForSessions)
+	{
+		return bStopped;
+	}
+
+	kDebug(2, "waiting for the sessions to end");
+
+	// Runs the sessions that are queued and joins all threads of the pool. The pool
+	// starts new threads with the next session, should the server be started again.
+	m_ThreadPool.stop(false);
+
+	kDebug(2, "all sessions ended");
+
+	return bStopped;
+
 } // Stop
 
 
@@ -1308,8 +1331,9 @@ bool KTCPServer::RegisterShutdownWithSignals(const std::vector<int>& Signals)
 				SignalHandlers->SetDefaultHandler(signal);
 			}
 
-			// stop the tcp server
-			this->Stop();
+			// Stop the tcp server. This is the thread that handles all signals, it
+			// must not wait for the sessions - the owner of the server does that.
+			this->Stop(false);
 
 			// chain: call the previously installed user handler so that all
 			// registered servers get stopped by a single signal
@@ -1379,6 +1403,14 @@ KTCPServer::~KTCPServer()
 		m_RegisteredSignals.clear();
 	}
 	
+	StopAccepting();
+
+	if (m_ThreadPool.n_queued() || m_ThreadPool.n_idle() < m_ThreadPool.size())
+	{
+		// a derived class is gone already
+		kDebug(1, "sessions are still running: a derived class whose sessions use its members has to call Stop() in its destructor");
+	}
+
 	Stop();
 
 	kSafeErase(m_sCert);

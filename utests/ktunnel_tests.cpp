@@ -247,6 +247,12 @@ public:
 		}
 	}
 
+	~TunnelExposedServer()
+	{
+		// the session uses the members of this class
+		Stop();
+	}
+
 	/// the running tunnel, or null while none is established. The forwarded
 	/// sessions keep their copy until Connect() returns, which can be after
 	/// this side's Run() ended
@@ -295,6 +301,12 @@ public:
 	, m_iEchoPort(iEchoPort)
 	, m_State(State)
 	{
+	}
+
+	~TunnelForwardServer()
+	{
+		// the sessions use the members of this class
+		Stop();
 	}
 
 protected:

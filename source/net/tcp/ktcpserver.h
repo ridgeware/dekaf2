@@ -104,6 +104,11 @@ enum class SelfSignedCertSANPolicy
 
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 /// A TCP server implementation supporting TLS.
+///
+/// @note The destructor of this class calls Stop() to end all running threads/sessions, and waits for
+/// their termination (draining). If you derive this class, you should best call Stop() from the derived
+/// destructor yourself, as otherwise you risk destructing variables in the derived class before the
+/// base class had stopped all threads/sessions accessing them - which causes UB, or use after free.
 class DEKAF2_PUBLIC KTCPServer : public KErrorBase
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -323,8 +328,15 @@ public:
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
-	/// Stop the server
-	bool Stop();
+	/// Stop the server: ends the acceptance of new connections, and returns when the
+	/// running threads/sessions have ended. Sessions are not interrupted: they have to shutdown
+	/// by themselves - typically by running into a timeout, or having finished their requested task.
+	/// After stopping, the server can be started again, if that would make sense.
+	/// @param bWaitForSessions if false, returns without waiting for the sessions to terminate.
+	/// This may be used if the server shall be stopped from one of its own sessions, as a thread
+	/// cannot wait/join on itself. Note that the destructor of this class will nonetheless call Stop() and
+	/// wait for termination.
+	bool Stop(bool bWaitForSessions = true);
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
@@ -515,6 +527,12 @@ private:
 	//-----------------------------------------------------------------------------
 	DEKAF2_PRIVATE
 	bool RunServer();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// end the acceptance of new connections
+	DEKAF2_PRIVATE
+	bool StopAccepting();
 	//-----------------------------------------------------------------------------
 
 	boost::asio::io_service                   m_asio;

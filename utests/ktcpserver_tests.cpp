@@ -5,6 +5,8 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/time/duration/kduration.h>
 #include <dekaf2/system/os/ksystem.h>
+#include <dekaf2/threading/primitives/kthreadsafe.h>
+#include <atomic>
 #include <thread>
 
 using namespace dekaf2;
@@ -202,7 +204,8 @@ TEST_CASE("KTCPServer stop while accepting", "[.stress]")
 		{
 		}
 
-		Server.Stop();
+		// the session waits for the client, which is still connected
+		Server.Stop(false);
 	}
 }
 
@@ -221,12 +224,231 @@ TEST_CASE("KTCPServer restart after stop while accepting")
 		                  KStreamOptions(chrono::seconds(2)));
 		REQUIRE ( Stream.Good() == true );
 
-		Server.Stop();
+		// the session waits for the client, which is still connected
+		Server.Stop(false);
 	}
 
 	REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
 	CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
 	Server.Stop();
+}
+
+namespace {
+
+// A server whose sessions use the members of the derived class, and therefore
+// waits for them in its destructor. A session echoes one line, waits until the
+// test lets it go on, and writes into a member.
+class MemberServer : public KTCPServer
+{
+
+public:
+
+	MemberServer(std::atomic<bool>& bRelease, std::atomic<int>& iEnded, bool bWaitInDestructor = true)
+	: KTCPServer(0, false, 5)
+	, m_bRelease(bRelease)
+	, m_iEnded(iEnded)
+	, m_bWaitInDestructor(bWaitInDestructor)
+	{
+	}
+
+	~MemberServer()
+	{
+		if (m_bWaitInDestructor)
+		{
+			// the sessions use the members of this class
+			Stop();
+		}
+	}
+
+	// the sessions that have started
+	int Started() const { return m_iStarted; }
+	// what the sessions collected
+	KString Collected() const { return *m_sCollected.shared(); }
+
+protected:
+
+	void Session(std::unique_ptr<KIOStreamSocket>& Stream) override
+	{
+		++m_iStarted;
+
+		KString sLine;
+
+		if (Stream->ReadLine(sLine))
+		{
+			Stream->WriteLine(sLine).Flush();
+		}
+
+		while (!m_bRelease)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		*m_sCollected.unique() += sLine;
+		++m_iEnded;
+	}
+
+private:
+
+	std::atomic<bool>&   m_bRelease;
+	std::atomic<int>&    m_iEnded;
+	bool                 m_bWaitInDestructor;
+	std::atomic<int>     m_iStarted { 0 };
+	KThreadSafe<KString> m_sCollected;
+
+}; // MemberServer
+
+// a server whose session stops its own server
+class SelfStopServer : public KTCPServer
+{
+
+public:
+
+	SelfStopServer()
+	: KTCPServer(0, false, 5)
+	{
+	}
+
+	~SelfStopServer()
+	{
+		// the session uses a member of this class
+		Stop();
+	}
+
+	std::atomic<int> iResult { -1 };
+
+protected:
+
+	void Session(std::unique_ptr<KIOStreamSocket>& Stream) override
+	{
+		// a session cannot wait for its own end
+		iResult = Stop(false) ? 1 : 0;
+	}
+
+}; // SelfStopServer
+
+// sets a flag after a while, from another thread
+class DelayedRelease
+{
+
+public:
+
+	DelayedRelease(std::atomic<bool>& bRelease, KDuration Delay)
+	: m_Thread([&bRelease, Delay]()
+	{
+		kSleep(Delay);
+		bRelease = true;
+	})
+	{
+	}
+
+	~DelayedRelease()
+	{
+		m_Thread.join();
+	}
+
+private:
+
+	std::thread m_Thread;
+
+}; // DelayedRelease
+
+} // end of anonymous namespace
+
+TEST_CASE("KTCPServer Stop")
+{
+	std::atomic<bool> bRelease { false };
+	std::atomic<int>  iEnded   { 0 };
+
+	SECTION("Stop() waits for a running session, Stop(false) does not")
+	{
+		MemberServer Server(bRelease, iEnded);
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+		CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
+		CHECK   ( Server.Started() == 1 );
+
+		CHECK ( Server.Stop(false) );
+		CHECK ( iEnded == 0 );
+
+		{
+			DelayedRelease Release(bRelease, chrono::milliseconds(200));
+			KStopTime Timer;
+			CHECK ( Server.Stop() );
+			CHECK ( iEnded == 1 );
+			CHECK ( Timer.elapsed() >= chrono::milliseconds(150) );
+		}
+
+		CHECK ( Server.Collected() == "ping" );
+	}
+
+	SECTION("without sessions it returns at once, also when the server never ran")
+	{
+		MemberServer Never(bRelease, iEnded);
+		CHECK ( Never.Stop() );
+
+		MemberServer Server(bRelease, iEnded);
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		KStopTime Timer;
+		CHECK ( Server.Stop() );
+		CHECK ( Server.Stop() );
+		CHECK ( Timer.elapsed() < chrono::seconds(2) );
+		CHECK ( iEnded == 0 );
+	}
+
+	SECTION("the destructor of a derived class waits for its sessions")
+	{
+		DelayedRelease Release(bRelease, chrono::milliseconds(200));
+
+		{
+			MemberServer Server(bRelease, iEnded);
+			REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+			CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
+			CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
+			CHECK   ( iEnded == 0 );
+			// the sessions write into the members of the server after this point
+		}
+
+		CHECK ( iEnded == 2 );
+	}
+
+	SECTION("the server starts again afterwards")
+	{
+		bRelease = true;
+
+		MemberServer Server(bRelease, iEnded);
+
+		for (int iRound = 1; iRound <= 3; ++iRound)
+		{
+			REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+			CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
+			CHECK   ( Server.Stop() );
+			CHECK   ( iEnded == iRound );
+		}
+
+		CHECK ( Server.Collected() == "pingpingping" );
+	}
+
+	SECTION("a session stops its own server")
+	{
+		SelfStopServer Server;
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		{
+			KTCPStream Stream(KTCPEndPoint(kFormat("127.0.0.1:{}", Server.GetPort())),
+			                  KStreamOptions(chrono::seconds(2)));
+			REQUIRE ( Stream.Good() == true );
+
+			for (int i = 0; i < 2000 && Server.iResult < 0; ++i)
+			{
+				kSleep(chrono::milliseconds(1));
+			}
+		}
+
+		CHECK ( Server.iResult == 1 );
+		CHECK ( Server.IsRunning() == false );
+		// from outside it waits for the session
+		CHECK ( Server.Stop() );
+	}
 }
 
 #ifdef DEKAF2_ENABLE_KTCPSERVER_TEST

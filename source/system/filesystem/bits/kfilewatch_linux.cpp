@@ -47,6 +47,8 @@
 // every directory of the tree gets a watch of its own, also the ones that appear later.
 // Each watch of KFileWatch has its own inotify instance: ending it is closing the
 // instance, and watches that overlap do not share watch descriptors.
+// A single file gets two watches: one on its directory for the changes of names only,
+// and one on the file itself for its content.
 
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
@@ -81,8 +83,9 @@ public:
 	KFileWatchINotify (Reporter Report);
 	~KFileWatchINotify () override;
 
-	bool Add    (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) override;
-	void Remove (KFileWatch::Handle iWatch) override;
+	bool Add     (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) override;
+	bool AddFile (KFileWatch::Handle iWatch, KStringViewZ sPath, KStringRef& sError) override;
+	void Remove  (KFileWatch::Handle iWatch) override;
 
 //----------
 private:
@@ -103,7 +106,9 @@ private:
 		bool                        bRecursive { true }; // if false, only sPath has a watch
 		KString                     sPath;             // as given to Add(), without a slash at the end
 		int                         fd         { -1 };
-		int                         iRootWatch { -1 }; // the watch descriptor of sPath
+		int                         iRootWatch { -1 }; // the watch descriptor of sPath, for a file of its directory
+		KString                     sFileName;         // a single file: its name in the directory, else empty
+		int                         iFileWatch { -1 }; // a single file: the watch descriptor of the file, -1 if it does not exist
 		KUnorderedMap<int, KString> Directories;       // watch descriptor -> directory
 		KMap<KString, int>          Watches;           // directory -> watch descriptor
 	};
@@ -116,6 +121,13 @@ private:
 		HasEntries  ///< the directory has entries
 	};
 
+	/// what is watched in the directory of a single file: the names
+	static constexpr uint32_t s_iNameEvents = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO
+	                                        | IN_DELETE_SELF | IN_MOVE_SELF;
+
+	/// what is watched on a single file: its content, and whether it keeps its name
+	static constexpr uint32_t s_iFileEvents = IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
+
 	/// what is watched in every directory
 	static constexpr uint32_t s_iEvents = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB
 	                                    | IN_MOVED_FROM | IN_MOVED_TO
@@ -127,6 +139,10 @@ private:
 	void ForgetDirectory (Tree& Tree, const KString& sDirectory);
 	/// read and handle all events that are pending for a tree
 	void Read            (Tree& Tree);
+	/// watch the file that the name of a single file stands for now, if any
+	void WatchFile       (Tree& Tree);
+	/// handle one event of a single file
+	void OnFileEvent     (Tree& Tree, const inotify_event& Event, KStringView sName);
 	/// handle one event
 	void OnEvent         (Tree& Tree, const inotify_event& Event, KStringView sName);
 	/// the thread that reads the events
@@ -229,6 +245,134 @@ bool KFileWatchINotify::Add(KFileWatch::Handle iWatch, KStringViewZ sPath, bool 
 	return true;
 
 } // Add
+
+//-----------------------------------------------------------------------------
+bool KFileWatchINotify::AddFile(KFileWatch::Handle iWatch, KStringViewZ sPath, KStringRef& sError)
+//-----------------------------------------------------------------------------
+{
+	auto NewTree = std::make_unique<Tree>();
+
+	NewTree->iWatch     = iWatch;
+	NewTree->bRecursive = false;
+	NewTree->sPath      = sPath;
+	NewTree->sFileName  = kBasename(sPath);
+
+	KString sDirectory  = kDirname(sPath);
+
+	NewTree->fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+
+	if (NewTree->fd < 0)
+	{
+		if (errno == EMFILE)
+		{
+			sError = kFormat("cannot watch {}: the limit of inotify instances per user is reached (fs.inotify.max_user_instances)", sPath);
+		}
+		else
+		{
+			sError = kFormat("cannot watch {}: {}", sPath, std::strerror(errno));
+		}
+
+		return false;
+	}
+
+	// the directory first: a file that appears while the file itself is looked at is reported
+	NewTree->iRootWatch = ::inotify_add_watch(NewTree->fd, sDirectory.c_str(), s_iNameEvents | IN_ONLYDIR);
+
+	if (NewTree->iRootWatch < 0)
+	{
+		if (errno == ENOSPC)
+		{
+			sError = kFormat("cannot watch {}: the limit of inotify watches per user is reached (fs.inotify.max_user_watches)", sPath);
+		}
+		else
+		{
+			sError = kFormat("cannot watch {}: cannot watch its directory: {}", sPath, std::strerror(errno));
+		}
+
+		return false;
+	}
+
+	WatchFile(*NewTree);
+
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+		m_Trees.insert({ iWatch, std::move(NewTree) });
+	}
+
+	m_Wakeup.Wake();
+
+	return true;
+
+} // AddFile
+
+//-----------------------------------------------------------------------------
+void KFileWatchINotify::WatchFile(Tree& Tree)
+//-----------------------------------------------------------------------------
+{
+	if (Tree.iFileWatch >= 0)
+	{
+		// the watch follows the file, also when it has another name now, or none
+		::inotify_rm_watch(Tree.fd, Tree.iFileWatch);
+	}
+
+	// fails if there is no file with that name right now
+	Tree.iFileWatch = ::inotify_add_watch(Tree.fd, Tree.sPath.c_str(), s_iFileEvents);
+
+} // WatchFile
+
+//-----------------------------------------------------------------------------
+void KFileWatchINotify::OnFileEvent(Tree& Tree, const inotify_event& Event, KStringView sName)
+//-----------------------------------------------------------------------------
+{
+	if (Event.mask & IN_Q_OVERFLOW)
+	{
+		// events were lost: the name may stand for another file now
+		WatchFile(Tree);
+	}
+	else if (Event.wd == Tree.iFileWatch)
+	{
+		if (Event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED))
+		{
+			// The file lost this name, or is gone. If the system removed the watch,
+			// the descriptor is no longer valid.
+			if (Event.mask & IN_IGNORED)
+			{
+				Tree.iFileWatch = -1;
+			}
+
+			// another file may have the name now, also behind a symbolic link
+			WatchFile(Tree);
+		}
+	}
+	else if (Event.wd == Tree.iRootWatch)
+	{
+		if (Event.mask & IN_IGNORED)
+		{
+			// the directory is gone, which was reported before
+			return;
+		}
+
+		if (!(Event.mask & (IN_DELETE_SELF | IN_MOVE_SELF)))
+		{
+			if (sName != Tree.sFileName)
+			{
+				// another entry of the directory
+				return;
+			}
+
+			// the name stands for another file now, or for none
+			WatchFile(Tree);
+		}
+	}
+	else
+	{
+		// an event of a watch on a file that was replaced meanwhile
+		return;
+	}
+
+	m_Report(Tree.iWatch, KFileWatch::Event::Changed, Tree.sPath);
+
+} // OnFileEvent
 
 //-----------------------------------------------------------------------------
 void KFileWatchINotify::Remove(KFileWatch::Handle iWatch)
@@ -348,6 +492,12 @@ void KFileWatchINotify::ForgetDirectory(Tree& Tree, const KString& sDirectory)
 void KFileWatchINotify::OnEvent(Tree& Tree, const inotify_event& Event, KStringView sName)
 //-----------------------------------------------------------------------------
 {
+	if (!Tree.sFileName.empty())
+	{
+		OnFileEvent(Tree, Event, sName);
+		return;
+	}
+
 	if (Event.mask & IN_Q_OVERFLOW)
 	{
 		// Events were lost, and new directories may be among them: look for those, then

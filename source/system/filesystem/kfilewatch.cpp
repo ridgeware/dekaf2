@@ -48,6 +48,7 @@
 #include <dekaf2/time/clock/ktime.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <utility>
 
 DEKAF2_NAMESPACE_BEGIN
@@ -159,8 +160,8 @@ struct KFileWatch::Watch
 	Kind              What       { Kind::Tree };
 	Callback          Notify;
 	KString           sPath;                // the tree, the file or the directory, without separators at the end
-	KString           sDirectory;           // the directory that the system part watches for it
-	KString           sReported;            // File: its path as the system part reports it
+	KString           sDirectory;           // Tree and Directory: the directory that the system part watches
+	KDuration         SettleTime;           // how long a path has to be quiet before its change is told
 	Handle            iFeed      { 0 };     // the watch of the system part
 	std::atomic<bool> bRemoved   { false }; // set by Remove(), no callback starts afterwards
 	PathState         File;                 // File: its state
@@ -180,6 +181,18 @@ struct KFileWatch::Watch
 //-----------------------------------------------------------------------------
 KFileWatch::KFileWatch() = default;
 //-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+KFileWatch& KFileWatch::Shared()
+//-----------------------------------------------------------------------------
+{
+	// Never destroyed: objects that live until the very end of the process, like KLog,
+	// have their watches here and remove them when they end themselves.
+	static auto* s_Shared = new KFileWatch();
+
+	return *s_Shared;
+
+} // Shared
 
 //-----------------------------------------------------------------------------
 KFileWatch::~KFileWatch()
@@ -206,28 +219,28 @@ KFileWatch::~KFileWatch()
 KFileWatch::Handle KFileWatch::AddTree(KStringViewZ sPath, Callback Notify)
 //-----------------------------------------------------------------------------
 {
-	return Add(Kind::Tree, sPath, std::move(Notify));
+	return Add(Kind::Tree, sPath, std::move(Notify), KDuration());
 
 } // AddTree
 
 //-----------------------------------------------------------------------------
-KFileWatch::Handle KFileWatch::AddFile(KStringViewZ sPath, Callback Notify)
+KFileWatch::Handle KFileWatch::AddFile(KStringViewZ sPath, Callback Notify, KDuration SettleTime)
 //-----------------------------------------------------------------------------
 {
-	return Add(Kind::File, sPath, std::move(Notify));
+	return Add(Kind::File, sPath, std::move(Notify), SettleTime);
 
 } // AddFile
 
 //-----------------------------------------------------------------------------
-KFileWatch::Handle KFileWatch::AddDirectory(KStringViewZ sPath, Callback Notify)
+KFileWatch::Handle KFileWatch::AddDirectory(KStringViewZ sPath, Callback Notify, KDuration SettleTime)
 //-----------------------------------------------------------------------------
 {
-	return Add(Kind::Directory, sPath, std::move(Notify));
+	return Add(Kind::Directory, sPath, std::move(Notify), SettleTime);
 
 } // AddDirectory
 
 //-----------------------------------------------------------------------------
-KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notify)
+KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notify, KDuration SettleTime)
 //-----------------------------------------------------------------------------
 {
 	if (!Notify)
@@ -238,9 +251,10 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 
 	auto NewWatch = std::make_shared<Watch>();
 
-	NewWatch->What   = What;
-	NewWatch->Notify = std::move(Notify);
-	NewWatch->sPath  = TrimPath(sPath);
+	NewWatch->What       = What;
+	NewWatch->Notify     = std::move(Notify);
+	NewWatch->sPath      = TrimPath(sPath);
+	NewWatch->SettleTime = SettleTime;
 
 	switch (What)
 	{
@@ -250,14 +264,11 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 			break;
 
 		case Kind::File:
-			// A file is watched through its directory: that also works for a file that
-			// does not exist yet, and for one that is replaced by another.
-			NewWatch->sDirectory = TrimPath(kDirname(NewWatch->sPath));
-			NewWatch->sReported  = kFormat("{}{}{}", NewWatch->sDirectory, kDirSep, kBasename(NewWatch->sPath));
 			break;
 	}
 
-	auto bRecursive = What == Kind::Tree;
+	// only the watches of the entries of one directory share a watch of the system part
+	auto bShared = What == Kind::Directory;
 
 	std::lock_guard<std::mutex> Change(m_ChangeMutex);
 
@@ -280,9 +291,8 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 			m_Thread = kMakeThread(KThreadName("filewatch"), &KFileWatch::Dispatch, this);
 		}
 
-		if (!bRecursive)
+		if (bShared)
 		{
-			// files and entries of one directory share its watch
 			auto it = m_DirectoryFeeds.find(NewWatch->sDirectory);
 
 			if (it != m_DirectoryFeeds.end())
@@ -305,7 +315,11 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 		KString sError;
 
 		// not under the mutex: the system part reports from its own threads, which take it
-		if (!m_System->Add(iFeed, NewWatch->sDirectory, bRecursive, sError))
+		auto bAdded = What == Kind::File
+			? m_System->AddFile(iFeed, NewWatch->sPath, sError)
+			: m_System->Add(iFeed, NewWatch->sDirectory, What == Kind::Tree, sError);
+
+		if (!bAdded)
 		{
 			{
 				std::lock_guard<std::mutex> Lock(m_Mutex);
@@ -339,13 +353,13 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 				break;
 		}
 
-		iWatch          = bRecursive ? iFeed : ++m_iLastHandle;
+		iWatch          = bShared ? ++m_iLastHandle : iFeed;
 		NewWatch->iFeed = iFeed;
 
 		m_Watches.insert({ iWatch, NewWatch });
 		m_Feeds.find(iFeed)->second.push_back(iWatch);
 
-		if (bNewFeed && !bRecursive)
+		if (bNewFeed && bShared)
 		{
 			m_DirectoryFeeds.insert({ NewWatch->sDirectory, iFeed });
 		}
@@ -396,7 +410,7 @@ bool KFileWatch::Remove(Handle iWatch)
 						iFeedToEnd = Removed->iFeed;
 						m_Feeds.erase(itFeed);
 
-						if (Removed->What != Kind::Tree)
+						if (Removed->What == Kind::Directory)
 						{
 							m_DirectoryFeeds.erase(Removed->sDirectory);
 						}
@@ -458,19 +472,19 @@ void KFileWatch::Deliver(Watch& Target, const Report& Next)
 			break;
 
 		case Kind::File:
-			// the report only says where to look - what happened shows the comparison
-			if (Next.What == Event::Rescan || Next.sPath == Target.sReported)
-			{
-				auto  Now = PathState::Of(Target.sPath);
-				Event What { Event::Modified };
+		{
+			// the report only says to look - what happened shows the comparison
+			auto  Now = PathState::Of(Target.sPath);
+			Event What { Event::Modified };
 
-				if (PathState::Compare(Target.File, Now, What))
-				{
-					Target.File = Now;
-					Target.Tell(What, Target.sPath);
-				}
+			if (PathState::Compare(Target.File, Now, What))
+			{
+				Target.File = Now;
+				Target.Tell(What, Target.sPath);
 			}
+
 			break;
+		}
 
 		case Kind::Directory:
 		{
@@ -541,64 +555,94 @@ void KFileWatch::Deliver(Watch& Target, const Report& Next)
 } // Deliver
 
 //-----------------------------------------------------------------------------
+std::shared_ptr<KFileWatch::Watch> KFileWatch::Acquire(Handle iWatch)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	auto it = m_Watches.find(iWatch);
+
+	if (it == m_Watches.end())
+	{
+		return {};
+	}
+
+	// Remove() waits for the watch that runs. The copy keeps the watch alive when its
+	// callback removes it.
+	m_iRunning = iWatch;
+
+	return it->second;
+
+} // Acquire
+
+//-----------------------------------------------------------------------------
+void KFileWatch::Release()
+//-----------------------------------------------------------------------------
+{
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+		m_iRunning = 0;
+	}
+
+	m_CallbackDone.notify_all();
+
+} // Release
+
+//-----------------------------------------------------------------------------
 void KFileWatch::Dispatch()
 //-----------------------------------------------------------------------------
 {
-	for (;;)
+	// a report for a watch with a settle time, which waits for its path to get quiet
+	struct Settling
 	{
-		Report              Next;
-		std::vector<Handle> Fed;
+		Handle                                iWatch;
+		Report                                What;
+		std::chrono::steady_clock::time_point Due;
+	};
 
+	// only this thread uses them
+	std::vector<Settling> Waiting;
+
+	// tells a watch about a report, now or when its path has settled
+	auto Serve = [this, &Waiting](Handle iWatch, Report& What, bool bSettled)
+	{
+		auto Target = Acquire(iWatch);
+
+		if (!Target)
 		{
-			std::unique_lock<std::mutex> Lock(m_Mutex);
-
-			m_Wakeup.wait(Lock, [this]()
-			{
-				return m_bStop || !m_Reports.empty();
-			});
-
-			if (m_bStop)
-			{
-				return;
-			}
-
-			Next = std::move(m_Reports.front());
-			m_Reports.pop_front();
-
-			auto it = m_Feeds.find(Next.iFeed);
-
-			if (it != m_Feeds.end())
-			{
-				Fed = it->second;
-			}
-
-			// else the watch was removed while the report waited
+			// removed meanwhile
+			return;
 		}
 
-		for (auto iWatch : Fed)
+		if (!bSettled && Target->SettleTime > KDuration())
 		{
-			std::shared_ptr<Watch> Target;
-
+			auto Due = std::chrono::steady_clock::now() + Target->SettleTime.duration();
+			auto it  = std::find_if(Waiting.begin(), Waiting.end(), [&](const Settling& Other)
 			{
-				std::lock_guard<std::mutex> Lock(m_Mutex);
+				return Other.iWatch == iWatch && Other.What.sPath == What.sPath;
+			});
 
-				auto it = m_Watches.find(iWatch);
-
-				if (it == m_Watches.end())
-				{
-					// removed by a callback before this one
-					continue;
-				}
-
-				// the copy keeps the watch alive when its callback removes it
-				Target     = it->second;
-				m_iRunning = iWatch;
+			if (it == Waiting.end())
+			{
+				Waiting.push_back({ iWatch, std::move(What), Due });
 			}
+			else
+			{
+				// the path is not quiet yet: wait again, and keep a request to compare all
+				it->Due = Due;
 
+				if (What.What == Event::Rescan)
+				{
+					it->What.What = Event::Rescan;
+				}
+			}
+		}
+		else
+		{
 			// an exception from a callback must not end this thread
 			DEKAF2_TRY
 			{
-				Deliver(*Target, Next);
+				Deliver(*Target, What);
 			}
 			DEKAF2_CATCH (const std::exception& ex)
 			{
@@ -608,16 +652,84 @@ void KFileWatch::Dispatch()
 			{
 				kUnknownException();
 			}
+		}
 
-			// what the callback captured may end here, not under the mutex
-			Target.reset();
+		// what the callback captured may end here, not under the mutex
+		Target.reset();
 
+		Release();
+	};
+
+	for (;;)
+	{
+		Report              Next;
+		std::vector<Handle> Fed;
+
+		{
+			std::unique_lock<std::mutex> Lock(m_Mutex);
+
+			auto HaveWork = [this]()
 			{
-				std::lock_guard<std::mutex> Lock(m_Mutex);
-				m_iRunning = 0;
+				return m_bStop || !m_Reports.empty();
+			};
+
+			if (Waiting.empty())
+			{
+				m_Wakeup.wait(Lock, HaveWork);
+			}
+			else
+			{
+				auto Earliest = std::min_element(Waiting.begin(), Waiting.end(), [](const Settling& Left, const Settling& Right)
+				{
+					return Left.Due < Right.Due;
+				});
+
+				m_Wakeup.wait_until(Lock, Earliest->Due, HaveWork);
 			}
 
-			m_CallbackDone.notify_all();
+			if (m_bStop)
+			{
+				return;
+			}
+
+			if (!m_Reports.empty())
+			{
+				Next = std::move(m_Reports.front());
+				m_Reports.pop_front();
+
+				auto it = m_Feeds.find(Next.iFeed);
+
+				if (it != m_Feeds.end())
+				{
+					Fed = it->second;
+				}
+
+				// else the watch was removed while the report waited
+			}
+		}
+
+		for (auto iWatch : Fed)
+		{
+			// each watch gets its own copy, one of them may keep it while its path settles
+			auto What = Next;
+			Serve(iWatch, What, false);
+		}
+
+		// the reports whose paths are quiet now
+		auto Now = std::chrono::steady_clock::now();
+
+		for (std::size_t iPos = 0; iPos < Waiting.size();)
+		{
+			if (Waiting[iPos].Due <= Now)
+			{
+				auto Settled = std::move(Waiting[iPos]);
+				Waiting.erase(Waiting.begin() + static_cast<std::ptrdiff_t>(iPos));
+				Serve(Settled.iWatch, Settled.What, true);
+			}
+			else
+			{
+				++iPos;
+			}
 		}
 	}
 

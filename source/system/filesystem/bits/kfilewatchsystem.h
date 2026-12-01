@@ -52,8 +52,8 @@ namespace detail {
 
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 /// What a system has to offer to KFileWatch: it watches directories, with or without
-/// what is below them, and reports the paths that change. The reports come from threads
-/// of the implementation.
+/// what is below them, and single files, and reports the paths that change. The reports
+/// come from threads of the implementation.
 class KFileWatchSystem
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -74,10 +74,20 @@ public:
 	/// the directory itself and its entries
 	/// @param sError set if the return value is false
 	/// @return false if the directory cannot be watched
-	virtual bool Add    (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) = 0;
+	virtual bool Add     (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) = 0;
+
+	/// Start to watch one file. The file need not exist, its directory has to. Reports
+	/// Changed with sPath when the file is written or gets other attributes, and when its
+	/// name gets a file, loses it, or gets another one. Other files of the directory are
+	/// not reported.
+	/// @param iWatch the handle that the reports for this file carry
+	/// @param sPath the file
+	/// @param sError set if the return value is false
+	/// @return false if the file cannot be watched
+	virtual bool AddFile (KFileWatch::Handle iWatch, KStringViewZ sPath, KStringRef& sError) = 0;
 
 	/// End a watch. No report for it is on its way when this returns.
-	virtual void Remove (KFileWatch::Handle iWatch) = 0;
+	virtual void Remove  (KFileWatch::Handle iWatch) = 0;
 
 	/// @return the implementation for this system
 	static std::unique_ptr<KFileWatchSystem> Create (Reporter Report);

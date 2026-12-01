@@ -526,4 +526,103 @@ TEST_CASE("KFileWatch files and directories")
 		REQUIRE ( kRemoveFile(sTwo) );
 		CHECK   ( LogTwo.WaitForReport(sTwo, KFileWatch::Event::Removed) );
 	}
+
+	SECTION("a file in a directory with other files that change")
+	{
+		KTempDir Tmp;
+
+		std::atomic<int> iCalled { 0 };
+
+		auto sFile  = Below(Tmp.Name(), "watched.txt");
+		auto sOther = Below(Tmp.Name(), "busy.txt");
+
+		REQUIRE ( kWriteFile(sFile, "x") );
+
+		KFileWatch Watch;
+
+		auto iWatch = Watch.AddFile(sFile, [&iCalled](KFileWatch::Event, KStringViewZ)
+		{
+			++iCalled;
+		});
+
+		REQUIRE ( iWatch != 0 );
+
+		// what happens to its neighbours is not its business
+		for (int i = 0; i < 20; ++i)
+		{
+			REQUIRE ( kAppendFile(sOther, "line\n") );
+		}
+
+		REQUIRE ( kRemoveFile(sOther) );
+
+		// its own change comes last, and is the only one that is told
+		REQUIRE ( kAppendFile(sFile, "y") );
+
+		for (int i = 0; i < 5000 && iCalled == 0; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		kSleep(chrono::milliseconds(50));
+
+		CHECK ( iCalled == 1 );
+	}
+
+	SECTION("a settle time")
+	{
+		KTempDir Tmp;
+		WatchLog Log;
+
+		auto sFile = Below(Tmp.Name(), "written-in-steps.txt");
+
+		KFileWatch Watch;
+
+		auto iWatch = Watch.AddFile(sFile, [&Log](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			Log.Add(What, sPath);
+		},
+		chrono::milliseconds(150));
+
+		REQUIRE ( iWatch != 0 );
+
+		// three steps, each within the settle time of the one before
+		REQUIRE ( kWriteFile (sFile, "one") );
+		kSleep(chrono::milliseconds(50));
+		REQUIRE ( kAppendFile(sFile, " two") );
+		kSleep(chrono::milliseconds(50));
+		REQUIRE ( kAppendFile(sFile, " three") );
+
+		KStopTime Timer;
+
+		// nothing is told while the file is still being written
+		CHECK ( Log.size() == 0 );
+		CHECK ( Log.WaitForReport(sFile, KFileWatch::Event::Created) );
+		CHECK ( Timer.elapsed() >= chrono::milliseconds(100) );
+
+		// and then all steps are one report
+		kSleep(chrono::milliseconds(200));
+		CHECK ( Log.size() == 1 );
+	}
+
+	SECTION("the shared instance")
+	{
+		KTempDir Tmp;
+		WatchLog Log;
+
+		auto sFile = Below(Tmp.Name(), "shared.txt");
+
+		CHECK ( &KFileWatch::Shared() == &KFileWatch::Shared() );
+
+		auto iWatch = KFileWatch::Shared().AddFile(sFile, [&Log](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			Log.Add(What, sPath);
+		});
+
+		REQUIRE ( iWatch != 0 );
+		REQUIRE ( kWriteFile(sFile, "x") );
+		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Created) );
+
+		// the instance outlives this test, the watch must not
+		CHECK   ( KFileWatch::Shared().Remove(iWatch) );
+	}
 }

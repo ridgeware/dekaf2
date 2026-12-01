@@ -49,6 +49,7 @@
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/containers/associative/kassociative.h>
+#include <dekaf2/time/duration/kduration.h>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -87,9 +88,9 @@ class KFileWatchSystem;
 /// ReadDirectoryChangesW.
 ///
 /// @note Linux needs one inotify watch per directory of a tree, and one inotify instance
-/// per tree and per directory that is watched for files or entries. Both are limited per
-/// user (fs.inotify.max_user_watches and fs.inotify.max_user_instances). Adding a watch
-/// fails when a limit is reached.
+/// per tree, per file, and per directory that is watched for its entries. Both are limited
+/// per user (fs.inotify.max_user_watches and fs.inotify.max_user_instances). Adding a
+/// watch fails when a limit is reached.
 class DEKAF2_PUBLIC KFileWatch : public KErrorBase
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -121,6 +122,11 @@ public:
 	KFileWatch (const KFileWatch&)            = delete;
 	KFileWatch& operator= (const KFileWatch&) = delete;
 
+	/// The instance for all watches that need no thread of their own for their callbacks,
+	/// like the ones of the library itself. It exists until the process ends. A callback
+	/// that takes long delays the callbacks of all its other watches.
+	static KFileWatch& Shared ();
+
 	/// Watch a directory and everything below it. Symbolic links are not followed.
 	/// @param sPath the directory. The reported paths start with it as it is given here.
 	/// @param Notify called for every change, in the thread of this instance, with the
@@ -135,16 +141,20 @@ public:
 	/// @param sPath the file, reported as it is given here
 	/// @param Notify called for every change, in the thread of this instance, with the
 	/// events Created, Modified and Removed
+	/// @param SettleTime if not zero, a change is reported only when no further change
+	/// of the file followed for this long - for a file that is written in several steps
 	/// @return the handle of the watch, 0 on error
-	Handle AddFile      (KStringViewZ sPath, Callback Notify);
+	Handle AddFile      (KStringViewZ sPath, Callback Notify, KDuration SettleTime = KDuration());
 
 	/// Watch the entries of a directory - files and subdirectories, but not what is below
 	/// the subdirectories. The entries that exist when the watch starts are not reported.
 	/// @param sPath the directory. The reported paths start with it as it is given here.
 	/// @param Notify called for every change, in the thread of this instance, with the
 	/// events Created, Modified and Removed
+	/// @param SettleTime if not zero, a change is reported only when no further change
+	/// of the same entry followed for this long
 	/// @return the handle of the watch, 0 on error
-	Handle AddDirectory (KStringViewZ sPath, Callback Notify);
+	Handle AddDirectory (KStringViewZ sPath, Callback Notify, KDuration SettleTime = KDuration());
 
 	/// End a watch. Returns when a running callback of that watch has ended, no
 	/// callback of it starts afterwards. May be called from the callback of the watch.
@@ -175,7 +185,15 @@ private:
 	};
 
 	DEKAF2_PRIVATE
-	Handle Add      (Kind What, KStringViewZ sPath, Callback Notify);
+	Handle Add      (Kind What, KStringViewZ sPath, Callback Notify, KDuration SettleTime);
+
+	/// @return the watch, marked as the one whose callback runs, or null if it was removed
+	DEKAF2_PRIVATE
+	std::shared_ptr<Watch> Acquire (Handle iWatch);
+
+	/// the callback of the watch from Acquire() has returned
+	DEKAF2_PRIVATE
+	void   Release  ();
 
 	/// takes a report of the system part, from any thread
 	DEKAF2_PRIVATE
@@ -195,7 +213,7 @@ private:
 	std::condition_variable                            m_CallbackDone;  // a callback returned
 	KUnorderedMap<Handle, std::shared_ptr<Watch>>      m_Watches;       // the watches of the user
 	KUnorderedMap<Handle, std::vector<Handle>>         m_Feeds;         // a watch of the system part -> the watches of the user that it feeds
-	KUnorderedMap<KString, Handle>                     m_DirectoryFeeds;// a directory -> the watch of the system part for its entries
+	KUnorderedMap<KString, Handle>                     m_DirectoryFeeds;// a directory -> the watch of the system part for its entries, shared by its AddDirectory() watches
 	std::deque<Report>                                 m_Reports;
 	std::unique_ptr<detail::KFileWatchSystem>          m_System;
 	std::thread                                        m_Thread;

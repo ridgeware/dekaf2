@@ -45,7 +45,8 @@
 
 // The Windows side, with ReadDirectoryChangesW: it reports a directory, or a whole tree,
 // through one handle of the directory. The reads of all watches complete on one I/O
-// completion port.
+// completion port. It cannot report one file alone: a single file is watched through
+// its directory, and the changes of the other entries are dropped here.
 
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
@@ -79,8 +80,9 @@ public:
 	KFileWatchDirectoryChanges (Reporter Report);
 	~KFileWatchDirectoryChanges () override;
 
-	bool Add    (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) override;
-	void Remove (KFileWatch::Handle iWatch) override;
+	bool Add     (KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError) override;
+	bool AddFile (KFileWatch::Handle iWatch, KStringViewZ sPath, KStringRef& sError) override;
+	void Remove  (KFileWatch::Handle iWatch) override;
 
 //----------
 private:
@@ -99,7 +101,9 @@ private:
 
 		KFileWatch::Handle iWatch     { 0 };
 		bool               bRecursive { true };               // if false, only the entries of the directory are reported
-		KString            sPath;                             // as given to Add(), without a separator at the end
+		KString            sPath;                             // the directory, without a separator at the end
+		KString            sFile;                             // a single file: its path as given to AddFile(), else empty
+		std::wstring       sFileName;                         // a single file: its name in the directory
 		HANDLE             hDirectory { INVALID_HANDLE_VALUE };
 		OVERLAPPED         Overlapped {};
 		bool               bPending   { false };              // a read is with the system, which uses Overlapped and Buffer until it completes
@@ -114,6 +118,8 @@ private:
 	/// the completion key that ends Run() - the keys of the trees are their handles, which start at 1
 	static constexpr ULONG_PTR s_iStopKey = 0;
 
+	/// start to watch a directory, for all of its changes or for the ones of sFile
+	bool Watch        (KFileWatch::Handle iWatch, KStringViewZ sDirectory, bool bRecursive, KStringView sFile, KStringRef& sError);
 	/// ask the system for the next changes of a tree
 	bool Issue        (Tree& Tree);
 	/// close the directory of a tree, and keep the tree until its pending read has completed
@@ -169,6 +175,24 @@ KFileWatchDirectoryChanges::~KFileWatchDirectoryChanges()
 bool KFileWatchDirectoryChanges::Add(KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringRef& sError)
 //-----------------------------------------------------------------------------
 {
+	return Watch(iWatch, sPath, bRecursive, KStringView{}, sError);
+
+} // Add
+
+//-----------------------------------------------------------------------------
+bool KFileWatchDirectoryChanges::AddFile(KFileWatch::Handle iWatch, KStringViewZ sPath, KStringRef& sError)
+//-----------------------------------------------------------------------------
+{
+	KString sDirectory = kDirname(sPath);
+
+	return Watch(iWatch, sDirectory, false, sPath, sError);
+
+} // AddFile
+
+//-----------------------------------------------------------------------------
+bool KFileWatchDirectoryChanges::Watch(KFileWatch::Handle iWatch, KStringViewZ sPath, bool bRecursive, KStringView sFile, KStringRef& sError)
+//-----------------------------------------------------------------------------
+{
 	if (!m_hPort)
 	{
 		sError = kFormat("cannot watch {}: no completion port", sPath);
@@ -186,6 +210,12 @@ bool KFileWatchDirectoryChanges::Add(KFileWatch::Handle iWatch, KStringViewZ sPa
 	NewTree->iWatch     = iWatch;
 	NewTree->bRecursive = bRecursive;
 	NewTree->sPath      = sPath;
+
+	if (!sFile.empty())
+	{
+		NewTree->sFile     = sFile;
+		NewTree->sFileName = kutf::Convert<std::wstring>(kBasename(sFile));
+	}
 
 	// not the separator after a drive letter: "C:" is another directory than "C:\"
 	while (NewTree->sPath.size() > 1
@@ -230,7 +260,7 @@ bool KFileWatchDirectoryChanges::Add(KFileWatch::Handle iWatch, KStringViewZ sPa
 
 	return true;
 
-} // Add
+} // Watch
 
 //-----------------------------------------------------------------------------
 void KFileWatchDirectoryChanges::Remove(KFileWatch::Handle iWatch)
@@ -291,9 +321,12 @@ void KFileWatchDirectoryChanges::End(std::unique_ptr<Tree> Ended)
 void KFileWatchDirectoryChanges::OnCompletion(Tree& Tree, DWORD iError, DWORD iBytes)
 //-----------------------------------------------------------------------------
 {
+	// what the reports are about: the directory, or the single file in it
+	const auto& sWatched = Tree.sFile.empty() ? Tree.sPath : Tree.sFile;
+
 	if (iError != ERROR_SUCCESS)
 	{
-		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, Tree.sPath);
+		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, sWatched);
 
 		if (iError != ERROR_NOTIFY_ENUM_DIR)
 		{
@@ -307,12 +340,14 @@ void KFileWatchDirectoryChanges::OnCompletion(Tree& Tree, DWORD iError, DWORD iB
 	else if (iBytes == 0)
 	{
 		// more changes than the buffer holds: the system dropped them all
-		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, Tree.sPath);
+		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, sWatched);
 	}
 	else
 	{
 		// the fixed part of a record, its name follows without a zero at the end
 		constexpr auto iHeader = offsetof(FILE_NOTIFY_INFORMATION, FileName);
+
+		bool bFileChanged { false };
 
 		for (std::size_t iPos = 0; iPos + iHeader <= iBytes;)
 		{
@@ -328,12 +363,25 @@ void KFileWatchDirectoryChanges::OnCompletion(Tree& Tree, DWORD iError, DWORD iB
 			std::wstring sWide(Record.FileNameLength / sizeof(wchar_t), L'\0');
 			std::memcpy(&sWide[0], &Tree.Buffer[iPos + iHeader], sWide.size() * sizeof(wchar_t));
 
-			KString sPath = Tree.sPath;
-			sPath += kDirSep;
-			sPath += kutf::Convert<KString>(sWide);
+			if (!Tree.sFileName.empty())
+			{
+				// a single file: only its own name counts, in any case of the letters
+				if (::CompareStringOrdinal(sWide.c_str(), static_cast<int>(sWide.size()),
+				                           Tree.sFileName.c_str(), static_cast<int>(Tree.sFileName.size()),
+				                           TRUE) == CSTR_EQUAL)
+				{
+					bFileChanged = true;
+				}
+			}
+			else
+			{
+				KString sPath = Tree.sPath;
+				sPath += kDirSep;
+				sPath += kutf::Convert<KString>(sWide);
 
-			// added, removed, modified, old name and new name: all say "look at this path"
-			m_Report(Tree.iWatch, KFileWatch::Event::Changed, std::move(sPath));
+				// added, removed, modified, old name and new name: all say "look at this path"
+				m_Report(Tree.iWatch, KFileWatch::Event::Changed, std::move(sPath));
+			}
 
 			if (!Record.NextEntryOffset)
 			{
@@ -342,12 +390,18 @@ void KFileWatchDirectoryChanges::OnCompletion(Tree& Tree, DWORD iError, DWORD iB
 
 			iPos += Record.NextEntryOffset;
 		}
+
+		if (bFileChanged)
+		{
+			// once for all of its changes in this read
+			m_Report(Tree.iWatch, KFileWatch::Event::Changed, Tree.sFile);
+		}
 	}
 
 	if (!Issue(Tree))
 	{
 		kDebug(1, "watch {}: cannot read the changes of {}, error {}, the watch ends", Tree.iWatch, Tree.sPath, ::GetLastError());
-		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, Tree.sPath);
+		m_Report(Tree.iWatch, KFileWatch::Event::Rescan, sWatched);
 	}
 
 } // OnCompletion

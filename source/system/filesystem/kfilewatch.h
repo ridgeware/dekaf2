@@ -84,13 +84,18 @@ class KFileWatchSystem;
 ///
 /// All callbacks run in one thread of the instance, one after the other.
 ///
+/// A watch of a file or of the entries of a directory does not depend on the system:
+/// when a limit of the system is reached, the paths are compared in an interval
+/// instead, see SetPollInterval(). On a network filesystem, where the system only
+/// reports the changes that are made on this machine, they are compared in addition.
+/// A watch of a tree fails when the system cannot serve it.
+///
 /// Implemented for macOS with FSEvents, for Linux with inotify, and for Windows with
 /// ReadDirectoryChangesW.
 ///
 /// @note Linux needs one inotify watch per directory of a tree, and one inotify instance
-/// per tree, per file, and per directory that is watched for its entries. Both are limited
-/// per user (fs.inotify.max_user_watches and fs.inotify.max_user_instances). Adding a
-/// watch fails when a limit is reached.
+/// per tree, plus one for all files and directories of an instance. Both are limited
+/// per user (fs.inotify.max_user_watches and fs.inotify.max_user_instances).
 class DEKAF2_PUBLIC KFileWatch : public KErrorBase
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -127,6 +132,14 @@ public:
 	/// that takes long delays the callbacks of all its other watches.
 	static KFileWatch& Shared ();
 
+	/// Set how often the files and directories are compared that the system does not
+	/// report, or not completely. The default is two seconds.
+	void SetPollInterval (KDuration Interval);
+
+	/// Have the files and directories that are added from now on compared in the poll
+	/// interval only, without the reports of the system.
+	void SetPollOnly (bool bYesNo = true);
+
 	/// Watch a directory and everything below it. Symbolic links are not followed.
 	/// @param sPath the directory. The reported paths start with it as it is given here.
 	/// @param Notify called for every change, in the thread of this instance, with the
@@ -136,8 +149,8 @@ public:
 
 	/// Watch one file. The file need not exist, its directory has to. The watch
 	/// follows the name: a file that is moved to the path is reported as Created, also
-	/// when it replaces the one that was there. Without an inode number from the system
-	/// (Windows) a replaced file is reported as Modified.
+	/// when it replaces the one that was there. On a filesystem without file numbers a
+	/// replaced file is reported as Modified.
 	/// @param sPath the file, reported as it is given here
 	/// @param Notify called for every change, in the thread of this instance, with the
 	/// events Created, Modified and Removed
@@ -215,11 +228,15 @@ private:
 	KUnorderedMap<Handle, std::vector<Handle>>         m_Feeds;         // a watch of the system part -> the watches of the user that it feeds
 	KUnorderedMap<KString, Handle>                     m_DirectoryFeeds;// a directory -> the watch of the system part for its entries, shared by its AddDirectory() watches
 	std::deque<Report>                                 m_Reports;
+	std::vector<Handle>                                m_Polled;        // the watches that are compared in the poll interval
+	KDuration                                          m_PollInterval { chrono::seconds(2) };
 	std::unique_ptr<detail::KFileWatchSystem>          m_System;
 	std::thread                                        m_Thread;
 	Handle                                             m_iLastHandle { 0 };
 	Handle                                             m_iRunning    { 0 }; // the watch whose callback runs
 	bool                                               m_bStop       { false };
+	bool                                               m_bPollOnly   { false };
+	bool                                               m_bPollChanged{ false }; // m_Polled or m_PollInterval changed, the thread has to look at its timer
 
 }; // KFileWatch
 

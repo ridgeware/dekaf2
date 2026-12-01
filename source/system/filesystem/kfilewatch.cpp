@@ -46,6 +46,19 @@
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/threading/execution/kthreads.h>
 #include <dekaf2/time/clock/ktime.h>
+
+#if DEKAF2_IS_WINDOWS
+	#include <dekaf2/core/strings/kutf.h>
+	#include <windows.h>
+	#include <array>
+	#include <string>
+#elif DEKAF2_IS_MACOS
+	#include <sys/param.h>
+	#include <sys/mount.h>
+#else
+	#include <sys/vfs.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -132,6 +145,66 @@ KString TrimPath(KStringView sPath)
 } // TrimPath
 
 //-----------------------------------------------------------------------------
+/// Whether a path is on a filesystem that other machines change as well. The systems
+/// report only the changes that are made on this machine.
+bool IsOnNetwork(KStringViewZ sPath)
+//-----------------------------------------------------------------------------
+{
+#if DEKAF2_IS_WINDOWS
+
+	std::array<wchar_t, MAX_PATH + 1> Volume;
+
+	if (!::GetVolumePathNameW(kutf::Convert<std::wstring>(sPath).c_str(), Volume.data(), static_cast<DWORD>(Volume.size())))
+	{
+		return false;
+	}
+
+	return ::GetDriveTypeW(Volume.data()) == DRIVE_REMOTE;
+
+#elif DEKAF2_IS_MACOS
+
+	struct statfs Info;
+
+	if (::statfs(sPath.c_str(), &Info) != 0)
+	{
+		return false;
+	}
+
+	return (Info.f_flags & MNT_LOCAL) == 0;
+
+#else
+
+	struct statfs Info;
+
+	if (::statfs(sPath.c_str(), &Info) != 0)
+	{
+		return false;
+	}
+
+	// the numbers of linux/magic.h and of the headers of the filesystems
+	switch (static_cast<uint32_t>(Info.f_type))
+	{
+		case 0x00006969: // NFS
+		case 0x0000517B: // SMB
+		case 0xFF534D42: // CIFS
+		case 0xFE534D42: // SMB 2 and 3
+		case 0x00C36400: // Ceph
+		case 0x01021997: // 9p
+		case 0x5346414F: // AFS
+		case 0x47504653: // GPFS
+		case 0x0BD00BD0: // Lustre
+		case 0x65735546: // FUSE, which may reach over a network or into another machine
+			return true;
+
+		default:
+			return false;
+	}
+
+#endif
+
+} // IsOnNetwork
+
+//-----------------------------------------------------------------------------
 /// the entries of a directory with their states
 KUnorderedMap<KString, PathState> ReadEntries(const KString& sDirectory)
 //-----------------------------------------------------------------------------
@@ -162,7 +235,8 @@ struct KFileWatch::Watch
 	KString           sPath;                // the tree, the file or the directory, without separators at the end
 	KString           sDirectory;           // Tree and Directory: the directory that the system part watches
 	KDuration         SettleTime;           // how long a path has to be quiet before its change is told
-	Handle            iFeed      { 0 };     // the watch of the system part
+	Handle            iFeed      { 0 };     // the watch of the system part, 0 if there is none
+	bool              bPolled    { false }; // compared in the poll interval
 	std::atomic<bool> bRemoved   { false }; // set by Remove(), no callback starts afterwards
 	PathState         File;                 // File: its state
 	KUnorderedMap<KString, PathState> Entries; // Directory: the states of its entries
@@ -193,6 +267,32 @@ KFileWatch& KFileWatch::Shared()
 	return *s_Shared;
 
 } // Shared
+
+//-----------------------------------------------------------------------------
+void KFileWatch::SetPollInterval(KDuration Interval)
+//-----------------------------------------------------------------------------
+{
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		// not without any pause
+		m_PollInterval = std::max<KDuration>(Interval, chrono::milliseconds(10));
+		m_bPollChanged = true;
+	}
+
+	m_Wakeup.notify_one();
+
+} // SetPollInterval
+
+//-----------------------------------------------------------------------------
+void KFileWatch::SetPollOnly(bool bYesNo)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	m_bPollOnly = bYesNo;
+
+} // SetPollOnly
 
 //-----------------------------------------------------------------------------
 KFileWatch::~KFileWatch()
@@ -256,14 +356,31 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 	NewWatch->sPath      = TrimPath(sPath);
 	NewWatch->SettleTime = SettleTime;
 
+	// a file or directory can also be compared in an interval, a tree needs the system
+	auto bCanPoll = What != Kind::Tree;
+
 	switch (What)
 	{
 		case Kind::Tree:
-		case Kind::Directory:
 			NewWatch->sDirectory = NewWatch->sPath;
 			break;
 
+		case Kind::Directory:
+			NewWatch->sDirectory = NewWatch->sPath;
+
+			if (!kDirExists(NewWatch->sDirectory))
+			{
+				SetError(kFormat("cannot watch {}: not a directory", sPath));
+				return 0;
+			}
+			break;
+
 		case Kind::File:
+			if (!kDirExists(KString(kDirname(NewWatch->sPath))))
+			{
+				SetError(kFormat("cannot watch {}: its directory does not exist", sPath));
+				return 0;
+			}
 			break;
 	}
 
@@ -274,7 +391,20 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 
 	Handle iFeed    { 0 };
 	bool   bNewFeed { false };
+	bool   bSystem  { true  };
 
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		if (!m_Thread.joinable())
+		{
+			m_Thread = kMakeThread(KThreadName("filewatch"), &KFileWatch::Dispatch, this);
+		}
+
+		bSystem = !(bCanPoll && m_bPollOnly);
+	}
+
+	if (bSystem)
 	{
 		std::lock_guard<std::mutex> Lock(m_Mutex);
 
@@ -284,11 +414,6 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 			{
 				Enqueue(iFeed, What, std::move(sPath));
 			});
-		}
-
-		if (!m_Thread.joinable())
-		{
-			m_Thread = kMakeThread(KThreadName("filewatch"), &KFileWatch::Dispatch, this);
 		}
 
 		if (bShared)
@@ -326,10 +451,22 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 				m_Feeds.erase(iFeed);
 			}
 
-			SetError(sError);
-			return 0;
+			if (!bCanPoll)
+			{
+				SetError(sError);
+				return 0;
+			}
+
+			// the watch keeps its promise without the system, only later
+			kDebug(1, "{} - comparing it in an interval instead", sError);
+
+			iFeed    = 0;
+			bNewFeed = false;
 		}
 	}
+
+	// without the system, and where the system does not see all changes
+	NewWatch->bPolled = bCanPoll && (!iFeed || IsOnNetwork(What == Kind::File ? KString(kDirname(NewWatch->sPath)) : NewWatch->sDirectory));
 
 	Handle iWatch { 0 };
 
@@ -353,16 +490,33 @@ KFileWatch::Handle KFileWatch::Add(Kind What, KStringViewZ sPath, Callback Notif
 				break;
 		}
 
-		iWatch          = bShared ? ++m_iLastHandle : iFeed;
+		// a watch that has a watch of the system part for itself takes its handle
+		iWatch          = (bShared || !iFeed) ? ++m_iLastHandle : iFeed;
 		NewWatch->iFeed = iFeed;
 
 		m_Watches.insert({ iWatch, NewWatch });
-		m_Feeds.find(iFeed)->second.push_back(iWatch);
+
+		if (iFeed)
+		{
+			m_Feeds.find(iFeed)->second.push_back(iWatch);
+		}
 
 		if (bNewFeed && bShared)
 		{
 			m_DirectoryFeeds.insert({ NewWatch->sDirectory, iFeed });
 		}
+
+		if (NewWatch->bPolled)
+		{
+			m_Polled.push_back(iWatch);
+			m_bPollChanged = true;
+		}
+	}
+
+	if (NewWatch->bPolled)
+	{
+		// the thread has to start its timer
+		m_Wakeup.notify_one();
 	}
 
 	kDebug(2, "watch {}: {}", iWatch, sPath);
@@ -395,6 +549,11 @@ bool KFileWatch::Remove(Handle iWatch)
 				Removed->bRemoved = true;
 				m_Watches.erase(it);
 				bFound = true;
+
+				if (Removed->bPolled)
+				{
+					m_Polled.erase(std::remove(m_Polled.begin(), m_Polled.end(), iWatch), m_Polled.end());
+				}
 
 				auto itFeed = m_Feeds.find(Removed->iFeed);
 
@@ -603,8 +762,16 @@ void KFileWatch::Dispatch()
 	// only this thread uses them
 	std::vector<Settling> Waiting;
 
+	// where a report comes from
+	enum class Source : uint8_t
+	{
+		System,  ///< the system part saw a change
+		Poll,    ///< the poll interval has passed, a change is only possible
+		Settled  ///< a report that waited for its path to get quiet
+	};
+
 	// tells a watch about a report, now or when its path has settled
-	auto Serve = [this, &Waiting](Handle iWatch, Report& What, bool bSettled)
+	auto Serve = [this, &Waiting](Handle iWatch, Report& What, Source From)
 	{
 		auto Target = Acquire(iWatch);
 
@@ -614,7 +781,7 @@ void KFileWatch::Dispatch()
 			return;
 		}
 
-		if (!bSettled && Target->SettleTime > KDuration())
+		if (From != Source::Settled && Target->SettleTime > KDuration())
 		{
 			auto Due = std::chrono::steady_clock::now() + Target->SettleTime.duration();
 			auto it  = std::find_if(Waiting.begin(), Waiting.end(), [&](const Settling& Other)
@@ -628,9 +795,13 @@ void KFileWatch::Dispatch()
 			}
 			else
 			{
-				// the path is not quiet yet: wait again, and keep a request to compare all
-				it->Due = Due;
+				if (From == Source::System)
+				{
+					// the path is not quiet yet: wait again
+					it->Due = Due;
+				}
 
+				// keep a request to compare all
 				if (What.What == Event::Rescan)
 				{
 					it->What.What = Event::Rescan;
@@ -660,36 +831,61 @@ void KFileWatch::Dispatch()
 		Release();
 	};
 
+	constexpr auto Never = std::chrono::steady_clock::time_point::max();
+
+	// when the polled watches are compared the next time
+	auto NextPoll = Never;
+
 	for (;;)
 	{
 		Report              Next;
 		std::vector<Handle> Fed;
+		std::vector<Handle> Polled;
 
 		{
 			std::unique_lock<std::mutex> Lock(m_Mutex);
 
 			auto HaveWork = [this]()
 			{
-				return m_bStop || !m_Reports.empty();
+				return m_bStop || m_bPollChanged || !m_Reports.empty();
 			};
 
-			if (Waiting.empty())
+			if (m_Polled.empty())
+			{
+				NextPoll = Never;
+			}
+			else if (NextPoll == Never || m_bPollChanged)
+			{
+				NextPoll = std::chrono::steady_clock::now() + m_PollInterval.duration();
+			}
+
+			m_bPollChanged = false;
+
+			auto Deadline = NextPoll;
+
+			for (const auto& Settled : Waiting)
+			{
+				Deadline = std::min(Deadline, Settled.Due);
+			}
+
+			if (Deadline == Never)
 			{
 				m_Wakeup.wait(Lock, HaveWork);
 			}
 			else
 			{
-				auto Earliest = std::min_element(Waiting.begin(), Waiting.end(), [](const Settling& Left, const Settling& Right)
-				{
-					return Left.Due < Right.Due;
-				});
-
-				m_Wakeup.wait_until(Lock, Earliest->Due, HaveWork);
+				m_Wakeup.wait_until(Lock, Deadline, HaveWork);
 			}
 
 			if (m_bStop)
 			{
 				return;
+			}
+
+			if (NextPoll != Never && std::chrono::steady_clock::now() >= NextPoll)
+			{
+				Polled   = m_Polled;
+				NextPoll = std::chrono::steady_clock::now() + m_PollInterval.duration();
 			}
 
 			if (!m_Reports.empty())
@@ -712,7 +908,14 @@ void KFileWatch::Dispatch()
 		{
 			// each watch gets its own copy, one of them may keep it while its path settles
 			auto What = Next;
-			Serve(iWatch, What, false);
+			Serve(iWatch, What, Source::System);
+		}
+
+		for (auto iWatch : Polled)
+		{
+			// the request to compare, as after lost reports
+			Report Compare { 0, Event::Rescan, KString{} };
+			Serve(iWatch, Compare, Source::Poll);
 		}
 
 		// the reports whose paths are quiet now
@@ -724,7 +927,7 @@ void KFileWatch::Dispatch()
 			{
 				auto Settled = std::move(Waiting[iPos]);
 				Waiting.erase(Waiting.begin() + static_cast<std::ptrdiff_t>(iPos));
-				Serve(Settled.iWatch, Settled.What, true);
+				Serve(Settled.iWatch, Settled.What, Source::Settled);
 			}
 			else
 			{

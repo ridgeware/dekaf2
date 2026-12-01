@@ -621,3 +621,154 @@ TEST_CASE("KFileWatch files and directories")
 		CHECK   ( KFileWatch::Shared().Remove(iWatch) );
 	}
 }
+
+TEST_CASE("KFileWatch many watches")
+{
+	SECTION("more files than a system may have inotify instances")
+	{
+		KTempDir Tmp;
+
+		std::atomic<int> iCalled { 0 };
+
+		KFileWatch Watch;
+
+		std::vector<KFileWatch::Handle> Handles;
+
+		for (int i = 0; i < 200; ++i)
+		{
+			Handles.push_back(Watch.AddFile(Below(Tmp.Name(), kFormat("file-{}.txt", i)), [&iCalled](KFileWatch::Event, KStringViewZ)
+			{
+				++iCalled;
+			}));
+
+			REQUIRE ( Handles.back() != 0 );
+		}
+
+		// each of them hears of its own file only
+		REQUIRE ( kWriteFile(Below(Tmp.Name(), "file-0.txt"),   "x") );
+		REQUIRE ( kWriteFile(Below(Tmp.Name(), "file-199.txt"), "x") );
+
+		for (int i = 0; i < 5000 && iCalled < 2; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		kSleep(chrono::milliseconds(50));
+		CHECK ( iCalled == 2 );
+
+		for (auto iWatch : Handles)
+		{
+			CHECK ( Watch.Remove(iWatch) );
+		}
+	}
+
+	SECTION("two watches of one file")
+	{
+		KTempDir Tmp;
+		WatchLog LogOne;
+		WatchLog LogTwo;
+
+		auto sFile = Below(Tmp.Name(), "both.txt");
+
+		KFileWatch Watch;
+
+		auto iOne = Watch.AddFile(sFile, [&LogOne](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			LogOne.Add(What, sPath);
+		});
+
+		auto iTwo = Watch.AddFile(sFile, [&LogTwo](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			LogTwo.Add(What, sPath);
+		});
+
+		REQUIRE ( iOne != 0 );
+		REQUIRE ( iTwo != 0 );
+
+		REQUIRE ( kWriteFile(sFile, "one") );
+		CHECK   ( LogOne.WaitForReport(sFile, KFileWatch::Event::Created) );
+		CHECK   ( LogTwo.WaitForReport(sFile, KFileWatch::Event::Created) );
+
+		// the second one goes on when the first one ends
+		CHECK   ( Watch.Remove(iOne) );
+		REQUIRE ( kAppendFile(sFile, " and more") );
+		CHECK   ( LogTwo.WaitForReport(sFile, KFileWatch::Event::Modified) );
+		REQUIRE ( kRemoveFile(sFile) );
+		CHECK   ( LogTwo.WaitForReport(sFile, KFileWatch::Event::Removed) );
+		CHECK   ( LogOne.Has(sFile, KFileWatch::Event::Removed) == false );
+	}
+}
+
+TEST_CASE("KFileWatch without the system")
+{
+	// what a watch does when the system cannot serve it: it compares in an interval
+	KFileWatch Watch;
+
+	Watch.SetPollInterval(chrono::milliseconds(20));
+	Watch.SetPollOnly();
+
+	SECTION("a file")
+	{
+		KTempDir Tmp;
+		WatchLog Log;
+
+		auto sFile = Below(Tmp.Name(), "polled.txt");
+
+		auto iWatch = Watch.AddFile(sFile, [&Log](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			Log.Add(What, sPath);
+		});
+
+		REQUIRE ( iWatch != 0 );
+
+		REQUIRE ( kWriteFile(sFile, "one") );
+		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Created) );
+		REQUIRE ( kAppendFile(sFile, " and more") );
+		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Modified) );
+		REQUIRE ( kRemoveFile(sFile) );
+		CHECK   ( Log.WaitForReport(sFile, KFileWatch::Event::Removed) );
+
+		CHECK   ( Watch.Remove(iWatch) );
+
+		auto iReports = Log.size();
+
+		REQUIRE ( kWriteFile(sFile, "again") );
+		kSleep(chrono::milliseconds(100));
+		CHECK   ( Log.size() == iReports );
+	}
+
+	SECTION("the entries of a directory")
+	{
+		KTempDir Tmp;
+		WatchLog Log;
+
+		auto sOld = Below(Tmp.Name(), "old.txt");
+		auto sNew = Below(Tmp.Name(), "new.txt");
+
+		REQUIRE ( kWriteFile(sOld, "old") );
+
+		auto iWatch = Watch.AddDirectory(Tmp.Name(), [&Log](KFileWatch::Event What, KStringViewZ sPath)
+		{
+			Log.Add(What, sPath);
+		});
+
+		REQUIRE ( iWatch != 0 );
+
+		REQUIRE ( kWriteFile(sNew, "new") );
+		CHECK   ( Log.WaitForReport(sNew, KFileWatch::Event::Created) );
+		REQUIRE ( kRemoveFile(sOld) );
+		CHECK   ( Log.WaitForReport(sOld, KFileWatch::Event::Removed) );
+		CHECK   ( Log.Has(sOld, KFileWatch::Event::Created) == false );
+	}
+
+	SECTION("a missing directory is still an error")
+	{
+		KTempDir Tmp;
+
+		auto sMissing = Below(Tmp.Name(), "missing");
+
+		CHECK ( Watch.AddDirectory(sMissing, [](KFileWatch::Event, KStringViewZ) {}) == 0 );
+		CHECK ( Watch.AddFile(Below(sMissing, "file.txt"), [](KFileWatch::Event, KStringViewZ) {}) == 0 );
+		CHECK ( Watch.GetLastError() != "" );
+	}
+}

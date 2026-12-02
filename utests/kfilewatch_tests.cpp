@@ -685,7 +685,9 @@ TEST_CASE("KFileWatch many watches")
 	{
 		KTempDir Tmp;
 
-		std::atomic<int> iCalled { 0 };
+		std::atomic<int> iFirst  { 0 };
+		std::atomic<int> iLast   { 0 };
+		std::atomic<int> iOthers { 0 };
 
 		KFileWatch Watch;
 
@@ -693,9 +695,20 @@ TEST_CASE("KFileWatch many watches")
 
 		for (int i = 0; i < 200; ++i)
 		{
-			Handles.push_back(Watch.AddFile(Below(Tmp.Name(), kFormat("file-{}.txt", i)), [&iCalled](KFileWatch::Event, KStringViewZ)
+			Handles.push_back(Watch.AddFile(Below(Tmp.Name(), kFormat("file-{}.txt", i)), [&iFirst, &iLast, &iOthers, i](KFileWatch::Event, KStringViewZ)
 			{
-				++iCalled;
+				if (i == 0)
+				{
+					++iFirst;
+				}
+				else if (i == 199)
+				{
+					++iLast;
+				}
+				else
+				{
+					++iOthers;
+				}
 			}));
 
 			REQUIRE ( Handles.back() != 0 );
@@ -705,13 +718,18 @@ TEST_CASE("KFileWatch many watches")
 		REQUIRE ( kWriteFile(Below(Tmp.Name(), "file-0.txt"),   "x") );
 		REQUIRE ( kWriteFile(Below(Tmp.Name(), "file-199.txt"), "x") );
 
-		for (int i = 0; i < 5000 && iCalled < 2; ++i)
+		for (int i = 0; i < 5000 && (iFirst == 0 || iLast == 0); ++i)
 		{
 			kSleep(chrono::milliseconds(1));
 		}
 
 		kSleep(chrono::milliseconds(50));
-		CHECK ( iCalled == 2 );
+
+		// A new file may be told twice, as created and as modified, when the watch
+		// looks at it before its content is written.
+		CHECK ( iFirst  >= 1 );
+		CHECK ( iLast   >= 1 );
+		CHECK ( iOthers == 0 );
 
 		for (auto iWatch : Handles)
 		{

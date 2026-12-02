@@ -235,11 +235,9 @@ KLog::KLog()
 
 	CheckDebugFlag();
 
-	Dekaf::getInstance().GetTimer().CallEvery(chrono::seconds(5), [this](KUnixTime)
-	{
-		this->CheckDebugFlag();
-
-	}, false);
+	// starts the regular check of the flag file for a CGI process, which is in server
+	// mode from the start
+	WatchDebugFlag(m_bWatchFlag);
 
 } // ctor
 
@@ -823,6 +821,9 @@ KLog& KLog::SetMode(LOGMODE logmode)
 			// if new mode == CLI set the output to stdout
 			SetDebugLog(STDOUT);
 		}
+
+		// the watch of the flag file starts with the server mode and ends with it
+		WatchDebugFlag(m_bWatchFlag);
 	}
 
 	return *this;
@@ -873,27 +874,91 @@ bool KLog::WatchDebugFlag(bool bYesNo/*=true*/)
 		m_iFlagWatch = 0;
 	}
 
-	if (!bYesNo)
+	if (m_iFlagTimer)
 	{
+		// this waits for a running check as well
+		Dekaf::getInstance().GetTimer().Cancel(m_iFlagTimer);
+		m_iFlagTimer = 0;
+	}
+
+	if (m_Logmode == CLI)
+	{
+		// the flag file is not read in CLI mode
 		return true;
 	}
 
-	// the regular check stays, it also looks at the log file, and at a flag file
-	// whose directory did not exist when the watch was asked for
-	m_iFlagWatch = KFileWatch::Shared().AddFile(GetDebugFlag(), [this](KFileWatch::Event, KStringViewZ)
+	if (bYesNo)
 	{
-		CheckDebugFlag();
-	});
+		m_iFlagWatch = KFileWatch::Shared().AddFile(GetDebugFlag(), [this](KFileWatch::Event, KStringViewZ)
+		{
+			CheckDebugFlag();
+		});
+
+		if (!m_iFlagWatch)
+		{
+			kDebug(1, "cannot watch the flag file {}: {}", GetDebugFlag(), KFileWatch::Shared().GetLastError());
+		}
+	}
 
 	if (!m_iFlagWatch)
 	{
-		kDebug(1, "cannot watch the flag file {}: {}", GetDebugFlag(), KFileWatch::Shared().GetLastError());
-		return false;
+		// without a watch the flag file is checked in regular intervals
+		m_iFlagTimer = Dekaf::getInstance().GetTimer().CallEvery(chrono::seconds(5), [this](KUnixTime)
+		{
+			CheckDebugFlag();
+
+		}, false);
 	}
 
-	return true;
+	return !bYesNo || m_iFlagWatch != 0;
 
 } // WatchDebugFlag
+
+//---------------------------------------------------------------------------
+void KLog::CheckLogFile(KUnixTime tNow, bool bForce/*=false*/)
+//---------------------------------------------------------------------------
+{
+	// we check if our log file was removed (e.g. by the klog cli), or replaced by
+	// another file (e.g. by a log rotation that renamed it and created a new one),
+	// in which case we have to close and reopen it, as otherwise we would continue
+	// to write into a deleted or renamed file.
+	if (!m_bLogIsRegularFile || m_Logmode == CLI)
+	{
+		return;
+	}
+
+	if (!bForce && tNow - m_tLogFileChecked < chrono::seconds(1))
+	{
+		return;
+	}
+
+	// set before anything below logs, which would end up here again
+	m_tLogFileChecked = tNow;
+
+	KFileStat File(m_sLogName);
+
+	// a dated log replaces its file itself with every cut, so that only a removed
+	// file shows that it has to be reopened
+	bool bReplaced = !m_bDatedLog && m_iLogInode != 0 && File.Inode() != 0 && File.Inode() != m_iLogInode;
+
+	if (!File.Exists() || bReplaced)
+	{
+		// file was removed or replaced.. reopen
+		SetWriter(CreateFileWriter());
+		m_iLogInode = KFileStat(m_sLogName).Inode();
+	}
+	// check if file grew too big - a dated log limits its size with the maximum size and the
+	// number of past files instead
+	else if (!m_bDatedLog && File.Size() > 10 * 1024 * 1024)
+	{
+		if (GetLevel() > 1)
+		{
+			kDebug(1, "Logfile now too large, reducing log level from {} to 1", GetLevel());
+			SetLevel(1);
+		}
+	}
+
+} // CheckLogFile
 
 //---------------------------------------------------------------------------
 void KLog::CheckDebugFlag(bool bForce/*=false*/)
@@ -907,42 +972,12 @@ void KLog::CheckDebugFlag(bool bForce/*=false*/)
 	static std::mutex s_DebugFlagMutex;
 	std::lock_guard<std::mutex> Lock(s_DebugFlagMutex);
 
-	// we periodically check if our log file was removed (e.g. by the klog cli),
-	// or replaced by another file (e.g. by a log rotation that renamed it and
-	// created a new one), in which case we have to close and reopen it, as
-	// otherwise we would continue to write into a deleted or renamed file.
-	if (m_bLogIsRegularFile)
+	if (bForce)
 	{
-		KFileStat File(m_sLogName);
+		// otherwise the log file is checked when a line is written
+		std::lock_guard<std::recursive_mutex> LogLock(m_LogMutex);
 
-		// a dated log replaces its file itself with every cut, so that only a removed
-		// file shows that it has to be reopened
-		bool bReplaced = !m_bDatedLog && m_iLogInode != 0 && File.Inode() != 0 && File.Inode() != m_iLogInode;
-
-		if (!File.Exists() || bReplaced)
-		{
-			// file was removed or replaced.. reopen, with the log mutex, as other
-			// threads write through the current writer
-			std::lock_guard<std::recursive_mutex> LogLock(m_LogMutex);
-
-			// a dated log writes under the log mutex, and its file is missing for a moment
-			// during a cut - check again now that no cut can be in progress
-			if (bReplaced || !kFileExists(m_sLogName))
-			{
-				SetWriter(CreateFileWriter());
-				m_iLogInode = KFileStat(m_sLogName).Inode();
-			}
-		}
-		// check if file grew too big - a dated log limits its size with the maximum size and the
-		// number of past files instead
-		else if (!m_bDatedLog && File.Size() > 10 * 1024 * 1024)
-		{
-			if (GetLevel() > 1)
-			{
-				kDebug(1, "Logfile now too large, reducing log level from {} to 1", GetLevel());
-				SetLevel(1);
-			}
-		}
+		CheckLogFile(kNow(), true);
 	}
 
 	// file format of the debug "flag" file:
@@ -1148,6 +1183,12 @@ bool KLog::IntDebug(int iLevel, KStringView sFunction, KStringView sMessage)
 	{
 		// this is the regular logging
 
+		if (m_bLogIsRegularFile)
+		{
+			// before the serializer takes the line: the check may log itself
+			CheckLogFile(kNow());
+		}
+
 		if (m_Serializer)
 		{
 			m_Serializer->Set(iLevel, m_sShortName, m_sPathName, sFunction, sMessage);
@@ -1275,6 +1316,12 @@ void KLog::TraceDownCaller(int iSkipStackLines, KStringView sSkipFiles, KStringV
 		sFile += Frame.sFile;
 		sFile += ':';
 		sFile += Frame.sLineNumber;
+
+		if (m_bLogIsRegularFile)
+		{
+			// before the serializer takes the line: the check may log itself
+			CheckLogFile(kNow());
+		}
 
 		m_Serializer->Set(-2, m_sShortName, m_sPathName, sFunction, sFile);
 

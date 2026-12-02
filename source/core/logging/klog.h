@@ -474,9 +474,10 @@ public:
 
 	//---------------------------------------------------------------------------
 	/// Watch the flag file with KFileWatch::Shared(): a change of the flag file then
-	/// takes effect at once, and not only with the next regular check. Off by default.
-	/// The directory of the flag file has to exist. Starts the threads of the shared
-	/// file watch.
+	/// takes effect at once, and not only with the next regular check, which runs every
+	/// five seconds. Off by default. The watch runs in server mode only, as the flag
+	/// file is not read in CLI mode. The directory of the flag file has to exist. Starts
+	/// the threads of the shared file watch. If the watch fails the regular check stays.
 	/// @param bYesNo true to watch the flag file, false to end the watch
 	/// @return false if the flag file cannot be watched
 	bool WatchDebugFlag(bool bYesNo = true)
@@ -735,6 +736,15 @@ private:
 	//---------------------------------------------------------------------------
 
 	//---------------------------------------------------------------------------
+	/// Open a log that is a regular file again if it was removed or replaced, and
+	/// reduce the log level if it grew too large. Looks at the file at most once per
+	/// second. Has to be called with the log mutex.
+	/// @param tNow the current time
+	/// @param bForce look at the file also if the last look is less than a second ago
+	void CheckLogFile(KUnixTime tNow, bool bForce = false);
+	//---------------------------------------------------------------------------
+
+	//---------------------------------------------------------------------------
 	/// Create a Serializer of specific type
 	static std::unique_ptr<KLogSerializer> CreateSerializer(Serializer serializer);
 	//---------------------------------------------------------------------------
@@ -842,9 +852,13 @@ private:
 	std::size_t m_iDatedMaxSize   { npos };
 	std::size_t m_iDatedRotations { npos };
 	KUnixTime m_sTimestampFlagfile;
+	// the time of the last look at the log file
+	KUnixTime m_tLogFileChecked;
 	// the watch of the flag file in KFileWatch::Shared(), 0 if there is none
 	std::size_t m_iFlagWatch { 0 };
-	// whether WatchDebugFlag() asked for a watch - it follows a new flag file then
+	// the timer that checks the flag file while there is no watch, 0 if there is none
+	std::size_t m_iFlagTimer { 0 };
+	// whether the flag file is watched in server mode - the watch follows a new flag file
 	bool m_bWatchFlag { false };
 	std::unique_ptr<KLogSerializer> m_Serializer;
 	std::unique_ptr<KLogWriter> m_Logger;

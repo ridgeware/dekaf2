@@ -297,6 +297,18 @@ TEST_CASE("KLog follows a replaced log file")
 	CHECK ( !kReadAll(sRotated).contains("line after the rotation") );
 	CHECK (  kReadAll(sLogFile).contains("line after the rotation") );
 
+	// Without the periodic check: a line that is written looks at the log file itself,
+	// but not more often than once per second.
+	auto sRotatedAgain = kFormat("{}/klog-replaced.log.2", TmpDir.Name());
+
+	REQUIRE ( kRename(sLogFile, sRotatedAgain) );
+	REQUIRE ( kTouchFile(sLogFile) );
+	kSleep(chrono::milliseconds(1050));
+	kDebug(1, "line after the second rotation");
+
+	CHECK ( !kReadAll(sRotatedAgain).contains("line after the second rotation") );
+	CHECK (  kReadAll(sLogFile).contains("line after the second rotation") );
+
 	Log.SetMode(RestoreMode);
 	Log.SetDebugFlag(sRestoreFlag);
 	Log.SetDebugLog(sRestoreLog);

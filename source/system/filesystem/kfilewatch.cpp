@@ -547,6 +547,20 @@ void KFileWatch::Enqueue(Handle iFeed, Event What, KString sPath)
 {
 	{
 		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		if (!m_Reports.empty())
+		{
+			const auto& Last = m_Reports.back();
+
+			if (Last.iFeed == iFeed && Last.What == What && Last.sPath == sPath)
+			{
+				// The same report waits already, and a report only says to look at the
+				// path. This keeps the queue short when a path changes faster than the
+				// callbacks return.
+				return;
+			}
+		}
+
 		m_Reports.push_back({ iFeed, What, std::move(sPath) });
 	}
 

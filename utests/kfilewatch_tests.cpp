@@ -387,6 +387,63 @@ TEST_CASE("KFileWatch")
 
 		CHECK ( iCalled == 1 );
 	}
+
+	SECTION("a path that changes often while a callback runs")
+	{
+		// reports that say the same do not pile up behind a callback that takes long
+		KTempDir Tmp;
+
+		auto sFile = Below(Tmp.Name(), "busy.txt");
+
+		REQUIRE ( kWriteFile(sFile, "x") );
+
+		std::atomic<int>  iCalled  { 0 };
+		std::atomic<bool> bRelease { false };
+
+		KFileWatch Watch;
+
+		auto iWatch = Watch.AddTree(Tmp.Name(), [&](KFileWatch::Event, KStringViewZ)
+		{
+			if (++iCalled == 1)
+			{
+				// the first callback holds the thread until all changes are made
+				for (int i = 0; i < 5000 && !bRelease; ++i)
+				{
+					kSleep(chrono::milliseconds(1));
+				}
+			}
+		});
+
+		REQUIRE ( iWatch != 0 );
+		REQUIRE ( kAppendFile(sFile, "x") );
+
+		for (int i = 0; i < 5000 && iCalled == 0; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		REQUIRE ( iCalled == 1 );
+
+		for (int i = 0; i < 100; ++i)
+		{
+			REQUIRE ( kAppendFile(sFile, "x") );
+		}
+
+		// the system collects events for a moment before it delivers them
+		kSleep(chrono::milliseconds(100));
+
+		bRelease = true;
+
+		for (int i = 0; i < 5000 && iCalled < 2; ++i)
+		{
+			kSleep(chrono::milliseconds(1));
+		}
+
+		kSleep(chrono::milliseconds(50));
+
+		CHECK ( iCalled >= 2  );
+		CHECK ( iCalled <= 10 );
+	}
 }
 
 TEST_CASE("KFileWatch files and directories")

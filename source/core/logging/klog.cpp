@@ -229,6 +229,8 @@ KLog::KLog()
 
 	SetName(Dekaf::getInstance().GetProgName());
 
+	m_sFlagfile = m_sDefaultFlag;
+
 	SetDefaults();
 
 	CheckDebugFlag();
@@ -265,13 +267,14 @@ KLog& KLog::SetDefaults()
 	// resets to s_sDefaultLog if empty
 	SetDebugLog(kGetEnv(s_sEnvLog, (m_bIsCGI || m_Logmode == LOGMODE::SERVER) ? "" : STDOUT));
 
-	// do not use SetDebugFlag() as it forces an immediate read of the flagfile,
-	// which would loop..
-	m_sFlagfile = kGetEnv(s_sEnvFlag);
+	// A flag file named by the environment has priority over one set with SetDebugFlag(),
+	// which stays otherwise. Do not use SetDebugFlag() as it forces an immediate read of
+	// the flagfile, which would loop..
+	auto sEnvFlag = kGetEnv(s_sEnvFlag);
 
-	if (m_sFlagfile.empty())
+	if (!sEnvFlag.empty())
 	{
-		m_sFlagfile = m_sDefaultFlag;
+		m_sFlagfile = sEnvFlag;
 	}
 
 #ifdef NDEBUG

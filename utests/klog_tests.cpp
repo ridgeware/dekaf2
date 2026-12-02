@@ -320,10 +320,11 @@ TEST_CASE("KLog watches its flag file")
 	KString sEnvLog      = kGetEnv("DEKAFLOG");
 	KString sEnvFlag     = kGetEnv("DEKAFDBG");
 
-	// a new flag file makes KLog return to its defaults first, which come from the
-	// environment - keep them inside of the test directory
+	// a new flag file makes KLog return to its defaults first. The log comes from the
+	// environment then - keep it inside of the test directory. A flag file named by the
+	// environment would have priority over the one that is set below.
 	kSetEnv("DEKAFLOG", sLogFile);
-	kSetEnv("DEKAFDBG", sFlagFile);
+	kUnsetEnv("DEKAFDBG");
 
 	// quiet and into the test directory before anything else, the switches below log
 	Log.SetLevel(0);
@@ -342,7 +343,8 @@ TEST_CASE("KLog watches its flag file")
 
 	CHECK ( Log.GetLevel() == 2 );
 
-	// and another change
+	// and another change - the flag file is still the one that was set
+	CHECK ( Log.GetDebugFlag() == sFlagFile );
 	REQUIRE ( kWriteFile(sFlagFile, "1\n") );
 
 	for (int i = 0; i < 2000 && Log.GetLevel() != 1; ++i)

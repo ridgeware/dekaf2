@@ -41,6 +41,7 @@
  */
 
 #include <dekaf2/crypto/ec/keckey.h>
+#include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/crypto/encoding/kbase64.h>
 #include <dekaf2/core/types/bits/kunique_deleter.h>
@@ -50,6 +51,8 @@
 #include <openssl/bn.h>
 #include <openssl/ec.h>
 #include <openssl/err.h>
+#include <openssl/objects.h>
+#include <array>
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 	#include <openssl/core_names.h>
@@ -58,13 +61,91 @@
 
 DEKAF2_NAMESPACE_BEGIN
 
+namespace {
+
+// bytes of a coordinate on the largest curve, and of its uncompressed point
+constexpr std::size_t MaxCoordinateSize = 48;
+constexpr std::size_t MaxPointSize      = 1 + 2 * MaxCoordinateSize;
+
+// all values of KECKey::Curve
+constexpr std::array<KECKey::Curve, 2> AllCurves {{ KECKey::Curve::P256, KECKey::Curve::P384 }};
+
+//---------------------------------------------------------------------------
+struct CurveInfo
+//---------------------------------------------------------------------------
+{
+	int          iNID;    // the id OpenSSL has for the curve
+	KStringViewZ sGroup;  // the name OpenSSL has for the curve
+	KStringView  sName;   // the name of the curve in a JWK ("crv")
+	KStringView  sJWSAlg; // the JWS algorithm of a signature with a key on the curve
+	std::size_t  iSize;   // bytes of a coordinate, and of the private key
+
+}; // CurveInfo
+
+//---------------------------------------------------------------------------
+CurveInfo GetCurveInfo(KECKey::Curve curve)
+//---------------------------------------------------------------------------
+{
+	switch (curve)
+	{
+		case KECKey::Curve::P384:
+			return { NID_secp384r1, "secp384r1", "P-384", "ES384", 48 };
+
+		case KECKey::Curve::P256:
+			break;
+	}
+
+	return { NID_X9_62_prime256v1, "prime256v1", "P-256", "ES256", 32 };
+
+} // GetCurveInfo
+
+//---------------------------------------------------------------------------
+// find the curve that OpenSSL has under the id iNID
+bool FindCurveByNID(int iNID, KECKey::Curve& curve)
+//---------------------------------------------------------------------------
+{
+	for (auto Candidate : AllCurves)
+	{
+		if (GetCurveInfo(Candidate).iNID == iNID)
+		{
+			curve = Candidate;
+			return true;
+		}
+	}
+
+	return false;
+
+} // FindCurveByNID
+
+//---------------------------------------------------------------------------
+// find the curve that a JWK names sName
+bool FindCurveByName(KStringView sName, KECKey::Curve& curve)
+//---------------------------------------------------------------------------
+{
+	for (auto Candidate : AllCurves)
+	{
+		if (GetCurveInfo(Candidate).sName == sName)
+		{
+			curve = Candidate;
+			return true;
+		}
+	}
+
+	return false;
+
+} // FindCurveByName
+
+} // end of anonymous namespace
+
 //---------------------------------------------------------------------------
 KECKey::KECKey(KECKey&& other) noexcept
 //---------------------------------------------------------------------------
 : m_EVPPKey(other.m_EVPPKey)
+, m_Curve(other.m_Curve)
 , m_bIsPrivateKey(other.m_bIsPrivateKey)
 {
 	other.m_EVPPKey       = nullptr;
+	other.m_Curve         = Curve::P256;
 	other.m_bIsPrivateKey = false;
 }
 
@@ -76,8 +157,10 @@ KECKey& KECKey::operator=(KECKey&& other) noexcept
 	{
 		clear();
 		m_EVPPKey             = other.m_EVPPKey;
+		m_Curve               = other.m_Curve;
 		m_bIsPrivateKey       = other.m_bIsPrivateKey;
 		other.m_EVPPKey       = nullptr;
+		other.m_Curve         = Curve::P256;
 		other.m_bIsPrivateKey = false;
 	}
 	return *this;
@@ -93,15 +176,55 @@ void KECKey::clear()
 		m_EVPPKey = nullptr;
 	}
 
+	m_Curve         = Curve::P256;
 	m_bIsPrivateKey = false;
 
 } // clear
 
 //---------------------------------------------------------------------------
-bool KECKey::Generate()
+bool KECKey::SetCurveFromKey()
+//---------------------------------------------------------------------------
+{
+	int iNID = NID_undef;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+
+	std::array<char, 80> Group;
+
+	if (::EVP_PKEY_get_group_name(m_EVPPKey, Group.data(), Group.size(), nullptr) == 1)
+	{
+		iNID = ::OBJ_sn2nid(Group.data());
+	}
+
+#else // OpenSSL 1.x
+
+	const EC_KEY* pEC = ::EVP_PKEY_get0_EC_KEY(m_EVPPKey);
+
+	if (pEC)
+	{
+		iNID = ::EC_GROUP_get_curve_name(::EC_KEY_get0_group(pEC));
+	}
+
+#endif
+
+	if (FindCurveByNID(iNID, m_Curve))
+	{
+		return true;
+	}
+
+	clear();
+
+	return SetError("key is no EC key on the curve P-256 or P-384");
+
+} // SetCurveFromKey
+
+//---------------------------------------------------------------------------
+bool KECKey::Generate(Curve curve)
 //---------------------------------------------------------------------------
 {
 	clear();
+
+	auto Info = GetCurveInfo(curve);
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 
@@ -117,9 +240,9 @@ bool KECKey::Generate()
 		return SetError(KDigest::GetOpenSSLError("cannot init EC keygen"));
 	}
 
-	if (::EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx.get(), NID_X9_62_prime256v1) <= 0)
+	if (::EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx.get(), Info.iNID) <= 0)
 	{
-		return SetError(KDigest::GetOpenSSLError("cannot set EC curve P-256"));
+		return SetError(KDigest::GetOpenSSLError(kFormat("cannot set EC curve {}", Info.sName)));
 	}
 
 	EVP_PKEY* pRawKey = nullptr;
@@ -133,7 +256,7 @@ bool KECKey::Generate()
 
 #else // OpenSSL 1.x
 
-	KUniquePtr<EC_KEY, ::EC_KEY_free> ecKey(::EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
+	KUniquePtr<EC_KEY, ::EC_KEY_free> ecKey(::EC_KEY_new_by_curve_name(Info.iNID));
 
 	if (!ecKey || ::EC_KEY_generate_key(ecKey.get()) != 1)
 	{
@@ -149,9 +272,10 @@ bool KECKey::Generate()
 
 #endif
 
+	m_Curve         = curve;
 	m_bIsPrivateKey = true;
 
-	kDebug(2, "generated new EC P-256 key pair");
+	kDebug(2, "generated new EC {} key pair", Info.sName);
 
 	return true;
 
@@ -177,7 +301,7 @@ bool KECKey::CreateFromPEM(KStringView sPEM, KStringViewZ sPassword)
 	if (m_EVPPKey)
 	{
 		m_bIsPrivateKey = true;
-		return true;
+		return SetCurveFromKey();
 	}
 
 	// try public key
@@ -188,7 +312,7 @@ bool KECKey::CreateFromPEM(KStringView sPEM, KStringViewZ sPassword)
 	if (m_EVPPKey)
 	{
 		m_bIsPrivateKey = false;
-		return true;
+		return SetCurveFromKey();
 	}
 
 	return SetError(KDigest::GetOpenSSLError("cannot read PEM key"));
@@ -196,10 +320,13 @@ bool KECKey::CreateFromPEM(KStringView sPEM, KStringViewZ sPassword)
 } // CreateFromPEM
 
 //---------------------------------------------------------------------------
-bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
+bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey, Curve curve)
 //---------------------------------------------------------------------------
 {
 	clear();
+
+	auto Info       = GetCurveInfo(curve);
+	auto iPointSize = 1 + 2 * Info.iSize;
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 
@@ -210,18 +337,18 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 		return SetError(KDigest::GetOpenSSLError("cannot create param builder"));
 	}
 
-	::OSSL_PARAM_BLD_push_utf8_string(bld.get(), OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0);
+	::OSSL_PARAM_BLD_push_utf8_string(bld.get(), OSSL_PKEY_PARAM_GROUP_NAME, Info.sGroup.c_str(), 0);
 
 	// declare outside if/else — OSSL_PARAM_BLD_push_BN stores by reference,
 	// so the BIGNUM must stay alive until OSSL_PARAM_BLD_to_param is called
 	KUniquePtr<BIGNUM, ::BN_free> bn;
-	unsigned char aPubFromPriv[65];
+	unsigned char aPubFromPriv[MaxPointSize];
 
 	if (bIsPrivateKey)
 	{
-		if (sRawKey.size() != 32)
+		if (sRawKey.size() != Info.iSize)
 		{
-			return SetError("EC P-256 private key must be 32 bytes");
+			return SetError(kFormat("EC {} private key must be {} bytes", Info.sName, Info.iSize));
 		}
 
 		bn.reset(::BN_bin2bn(
@@ -234,7 +361,7 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 		}
 
 		// derive and push the public key — OpenSSL 3.x EVP_PKEY_KEYPAIR needs both
-		KUniquePtr<EC_GROUP, ::EC_GROUP_free> group(::EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+		KUniquePtr<EC_GROUP, ::EC_GROUP_free> group(::EC_GROUP_new_by_curve_name(Info.iNID));
 		KUniquePtr<EC_POINT, ::EC_POINT_free> pub(::EC_POINT_new(group.get()));
 
 		if (!group || !pub
@@ -246,7 +373,7 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 		auto iPubLen = ::EC_POINT_point2oct(group.get(), pub.get(),
 		                                    POINT_CONVERSION_UNCOMPRESSED, aPubFromPriv, sizeof(aPubFromPriv), nullptr);
 
-		if (iPubLen != 65
+		if (iPubLen != iPointSize
 		    || ::OSSL_PARAM_BLD_push_octet_string(bld.get(), OSSL_PKEY_PARAM_PUB_KEY, aPubFromPriv, iPubLen) != 1)
 		{
 			return SetError(KDigest::GetOpenSSLError("cannot set public key param"));
@@ -254,9 +381,9 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 	}
 	else
 	{
-		if (sRawKey.size() != 65)
+		if (sRawKey.size() != iPointSize)
 		{
-			return SetError("EC P-256 uncompressed public key must be 65 bytes");
+			return SetError(kFormat("EC {} uncompressed public key must be {} bytes", Info.sName, iPointSize));
 		}
 
 		::OSSL_PARAM_BLD_push_octet_string(bld.get(), OSSL_PKEY_PARAM_PUB_KEY,
@@ -280,7 +407,7 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 
 #else // OpenSSL 1.x
 
-	KUniquePtr<EC_KEY, ::EC_KEY_free> ecKey(::EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
+	KUniquePtr<EC_KEY, ::EC_KEY_free> ecKey(::EC_KEY_new_by_curve_name(Info.iNID));
 
 	if (!ecKey)
 	{
@@ -291,9 +418,9 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 
 	if (bIsPrivateKey)
 	{
-		if (sRawKey.size() != 32)
+		if (sRawKey.size() != Info.iSize)
 		{
-			return SetError("EC P-256 private key must be 32 bytes");
+			return SetError(kFormat("EC {} private key must be {} bytes", Info.sName, Info.iSize));
 		}
 
 		KUniquePtr<BIGNUM, ::BN_free> bn(::BN_bin2bn(
@@ -316,9 +443,9 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 	}
 	else
 	{
-		if (sRawKey.size() != 65)
+		if (sRawKey.size() != iPointSize)
 		{
-			return SetError("EC P-256 uncompressed public key must be 65 bytes");
+			return SetError(kFormat("EC {} uncompressed public key must be {} bytes", Info.sName, iPointSize));
 		}
 
 		KUniquePtr<EC_POINT, ::EC_POINT_free> pub(::EC_POINT_new(pGroup));
@@ -341,6 +468,7 @@ bool KECKey::CreateFromRaw(KStringView sRawKey, bool bIsPrivateKey)
 
 #endif
 
+	m_Curve         = curve;
 	m_bIsPrivateKey = bIsPrivateKey;
 
 	return true;
@@ -356,6 +484,8 @@ KString KECKey::GetPrivateKeyRaw() const
 		return {};
 	}
 
+	auto iSize = GetCurveInfo(m_Curve).iSize;
+
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 
 	BIGNUM* pPrivBN = nullptr;
@@ -367,10 +497,10 @@ KString KECKey::GetPrivateKeyRaw() const
 	}
 
 	KUniquePtr<BIGNUM, ::BN_free> privBN(pPrivBN);
-	unsigned char aPriv[32] = {};
-	::BN_bn2binpad(privBN.get(), aPriv, 32);
+	unsigned char aPriv[MaxCoordinateSize] = {};
+	::BN_bn2binpad(privBN.get(), aPriv, static_cast<int>(iSize));
 
-	return KString(reinterpret_cast<const char*>(aPriv), 32);
+	return KString(reinterpret_cast<const char*>(aPriv), iSize);
 
 #else
 
@@ -382,10 +512,10 @@ KString KECKey::GetPrivateKeyRaw() const
 	}
 
 	const BIGNUM* pPrivBN = ::EC_KEY_get0_private_key(pEC);
-	unsigned char aPriv[32] = {};
-	::BN_bn2binpad(pPrivBN, aPriv, 32);
+	unsigned char aPriv[MaxCoordinateSize] = {};
+	::BN_bn2binpad(pPrivBN, aPriv, static_cast<int>(iSize));
 
-	return KString(reinterpret_cast<const char*>(aPriv), 32);
+	return KString(reinterpret_cast<const char*>(aPriv), iSize);
 
 #endif
 
@@ -435,8 +565,8 @@ KString KECKey::GetPublicKeyRaw() const
 
 	const EC_POINT* pPub  = ::EC_KEY_get0_public_key(pEC);
 	const EC_GROUP* pGrp  = ::EC_KEY_get0_group(pEC);
-	unsigned char aPub[65];
-	auto iPubLen = ::EC_POINT_point2oct(pGrp, pPub, POINT_CONVERSION_UNCOMPRESSED, aPub, 65, nullptr);
+	unsigned char aPub[MaxPointSize];
+	auto iPubLen = ::EC_POINT_point2oct(pGrp, pPub, POINT_CONVERSION_UNCOMPRESSED, aPub, sizeof(aPub), nullptr);
 
 	return KString(reinterpret_cast<const char*>(aPub), iPubLen);
 
@@ -490,22 +620,26 @@ bool KECKey::CreateFromJWK(const KJSON& jJWK)
 {
 	clear();
 
-	if (kjson::GetStringRef(jJWK, "kty") != "EC" || kjson::GetStringRef(jJWK, "crv") != "P-256")
+	auto curve = Curve::P256;
+
+	if (kjson::GetStringRef(jJWK, "kty") != "EC" || !FindCurveByName(kjson::GetStringRef(jJWK, "crv"), curve))
 	{
-		return SetError("JWK is not an EC key on the curve P-256");
+		return SetError("JWK is not an EC key on the curve P-256 or P-384");
 	}
+
+	auto Info = GetCurveInfo(curve);
 
 	auto sX = KBase64Url::Decode(kjson::GetStringRef(jJWK, "x"));
 	auto sY = KBase64Url::Decode(kjson::GetStringRef(jJWK, "y"));
 
-	if (sX.size() != 32 || sY.size() != 32)
+	if (sX.size() != Info.iSize || sY.size() != Info.iSize)
 	{
-		return SetError("JWK coordinates x and y must be 32 bytes each");
+		return SetError(kFormat("JWK coordinates x and y must be {} bytes each", Info.iSize));
 	}
 
-	// uncompressed P-256 point: 0x04 || x (32 bytes) || y (32 bytes)
+	// uncompressed point: 0x04 || x || y
 	KString sPoint;
-	sPoint.reserve(65);
+	sPoint.reserve(1 + 2 * Info.iSize);
 	sPoint += '\x04';
 	sPoint += sX;
 	sPoint += sY;
@@ -514,10 +648,10 @@ bool KECKey::CreateFromJWK(const KJSON& jJWK)
 
 	if (sPrivate.empty())
 	{
-		return CreateFromRaw(sPoint, false);
+		return CreateFromRaw(sPoint, false, curve);
 	}
 
-	if (!CreateFromRaw(KBase64Url::Decode(sPrivate), true))
+	if (!CreateFromRaw(KBase64Url::Decode(sPrivate), true, curve))
 	{
 		return false;
 	}
@@ -537,10 +671,11 @@ bool KECKey::CreateFromJWK(const KJSON& jJWK)
 KJSON KECKey::GetPublicJWK() const
 //-----------------------------------------------------------------------------
 {
+	auto Info = GetCurveInfo(m_Curve);
 	auto sRaw = GetPublicKeyRaw();
 
-	// uncompressed P-256 point: 0x04 || x (32 bytes) || y (32 bytes)
-	if (sRaw.size() != 65 || sRaw.front() != 0x04)
+	// uncompressed point: 0x04 || x || y
+	if (sRaw.size() != 1 + 2 * Info.iSize || sRaw.front() != 0x04)
 	{
 		return KJSON{};
 	}
@@ -548,10 +683,10 @@ KJSON KECKey::GetPublicJWK() const
 	KStringView sPoint(sRaw);
 
 	return KJSON {
-		{ "kty", "EC"                                     },
-		{ "crv", "P-256"                                  },
-		{ "x",   KBase64Url::Encode(sPoint.substr( 1, 32))},
-		{ "y",   KBase64Url::Encode(sPoint.substr(33, 32))}
+		{ "kty", "EC"                                                          },
+		{ "crv", Info.sName                                                    },
+		{ "x",   KBase64Url::Encode(sPoint.substr(1             , Info.iSize)) },
+		{ "y",   KBase64Url::Encode(sPoint.substr(1 + Info.iSize, Info.iSize)) }
 	};
 
 } // GetPublicJWK
@@ -565,7 +700,7 @@ KJSON KECKey::GetPublicJWK(KStringView sKid, KStringView sAlg) const
 	if (!jJWK.empty())
 	{
 		jJWK["kid"] = KString(sKid);
-		jJWK["alg"] = KString(sAlg);
+		jJWK["alg"] = KString(sAlg.empty() ? GetJWSAlgorithm() : sAlg);
 		jJWK["use"] = "sig";
 	}
 
@@ -579,7 +714,7 @@ KJSON KECKey::GetPrivateJWK() const
 {
 	auto sPrivate = GetPrivateKeyRaw();
 
-	if (sPrivate.size() != 32)
+	if (sPrivate.empty())
 	{
 		return KJSON{};
 	}
@@ -595,6 +730,14 @@ KJSON KECKey::GetPrivateJWK() const
 
 } // GetPrivateJWK
 
+//-----------------------------------------------------------------------------
+KStringView KECKey::GetJWSAlgorithm() const
+//-----------------------------------------------------------------------------
+{
+	return GetCurveInfo(m_Curve).sJWSAlg;
+
+} // GetJWSAlgorithm
+
 //---------------------------------------------------------------------------
 KString KECKey::DeriveSharedSecret(KStringView sPeerPublicRaw) const
 //---------------------------------------------------------------------------
@@ -605,16 +748,19 @@ KString KECKey::DeriveSharedSecret(KStringView sPeerPublicRaw) const
 		return {};
 	}
 
-	if (sPeerPublicRaw.size() != 65)
+	auto Info       = GetCurveInfo(m_Curve);
+	auto iPointSize = 1 + 2 * Info.iSize;
+
+	if (sPeerPublicRaw.size() != iPointSize)
 	{
-		kDebug(1, "peer public key must be 65 bytes (uncompressed P-256), got {}", sPeerPublicRaw.size());
+		kDebug(1, "peer public key must be {} bytes (uncompressed {}), got {}", iPointSize, Info.sName, sPeerPublicRaw.size());
 		return {};
 	}
 
-	// build peer EVP_PKEY from raw public key
+	// build peer EVP_PKEY from raw public key, which is on the curve of this key
 	KECKey PeerKey;
 
-	if (!PeerKey.CreateFromRaw(sPeerPublicRaw, false))
+	if (!PeerKey.CreateFromRaw(sPeerPublicRaw, false, m_Curve))
 	{
 		kDebug(1, "cannot create peer key: {}", PeerKey.Error());
 		return {};

@@ -41,6 +41,7 @@
  */
 
 #include <dekaf2/crypto/ec/kecsign.h>
+#include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/core/types/bits/kunique_deleter.h>
 #include <dekaf2/crypto/hash/bits/kdigest.h>
@@ -52,6 +53,40 @@
 
 DEKAF2_NAMESPACE_BEGIN
 
+namespace {
+
+// bytes of r and of s on the largest curve
+constexpr std::size_t MaxNumberSize = 48;
+
+//---------------------------------------------------------------------------
+struct SignatureScheme
+//---------------------------------------------------------------------------
+{
+	const EVP_MD* Digest; // the digest of the message
+	std::size_t   iSize;  // bytes of r and of s
+
+}; // SignatureScheme
+
+//---------------------------------------------------------------------------
+// ES256 and ES384 (RFC 7518 section 3.4): the digest has the size of the curve
+SignatureScheme GetScheme(const KECKey& Key)
+//---------------------------------------------------------------------------
+{
+	switch (Key.GetCurve())
+	{
+		case KECKey::Curve::P384:
+			return { ::EVP_sha384(), 48 };
+
+		case KECKey::Curve::P256:
+			break;
+	}
+
+	return { ::EVP_sha256(), 32 };
+
+} // GetScheme
+
+} // end of anonymous namespace
+
 //---------------------------------------------------------------------------
 KString KECSign::Sign(const KECKey& Key, KStringView sData, Format format) const
 //---------------------------------------------------------------------------
@@ -62,6 +97,8 @@ KString KECSign::Sign(const KECKey& Key, KStringView sData, Format format) const
 		return {};
 	}
 
+	auto Scheme = GetScheme(Key);
+
 	KUniquePtr<EVP_MD_CTX, ::EVP_MD_CTX_free> mdCtx(::EVP_MD_CTX_new());
 
 	if (!mdCtx)
@@ -70,7 +107,7 @@ KString KECSign::Sign(const KECKey& Key, KStringView sData, Format format) const
 		return {};
 	}
 
-	if (::EVP_DigestSignInit(mdCtx.get(), nullptr, ::EVP_sha256(), nullptr, Key.GetEVPPKey()) != 1)
+	if (::EVP_DigestSignInit(mdCtx.get(), nullptr, Scheme.Digest, nullptr, Key.GetEVPPKey()) != 1)
 	{
 		SetError(KDigest::GetOpenSSLError("DigestSignInit failed"));
 		return {};
@@ -111,7 +148,7 @@ KString KECSign::Sign(const KECKey& Key, KStringView sData, Format format) const
 			break;
 	}
 
-	// convert DER-encoded ECDSA signature to raw r||s (64 bytes)
+	// convert DER-encoded ECDSA signature to raw r||s
 	const unsigned char* pDER = aDER.data();
 	ECDSA_SIG* pSig = ::d2i_ECDSA_SIG(nullptr, &pDER, static_cast<long>(iDERLen));
 
@@ -125,13 +162,13 @@ KString KECSign::Sign(const KECKey& Key, KStringView sData, Format format) const
 	const BIGNUM* pS = nullptr;
 	::ECDSA_SIG_get0(pSig, &pR, &pS);
 
-	unsigned char aRawSig[64] = {};
-	::BN_bn2binpad(pR, aRawSig,      32);
-	::BN_bn2binpad(pS, aRawSig + 32, 32);
+	unsigned char aRawSig[2 * MaxNumberSize] = {};
+	::BN_bn2binpad(pR, aRawSig,                static_cast<int>(Scheme.iSize));
+	::BN_bn2binpad(pS, aRawSig + Scheme.iSize, static_cast<int>(Scheme.iSize));
 
 	::ECDSA_SIG_free(pSig);
 
-	return KString(reinterpret_cast<const char*>(aRawSig), 64);
+	return KString(reinterpret_cast<const char*>(aRawSig), 2 * Scheme.iSize);
 
 } // Sign
 
@@ -144,6 +181,8 @@ bool KECVerify::Verify(const KECKey& Key, KStringView sData, KStringView sSignat
 		return SetError("verification requires a key");
 	}
 
+	auto Scheme = GetScheme(Key);
+
 	// OpenSSL verifies the DER format
 	KString     sConverted;
 	KStringView sDER = sSignature;
@@ -152,16 +191,16 @@ bool KECVerify::Verify(const KECKey& Key, KStringView sData, KStringView sSignat
 	{
 		case Format::Raw:
 		{
-			if (sSignature.size() != 64)
+			if (sSignature.size() != 2 * Scheme.iSize)
 			{
-				return SetError("ES256 signature must be 64 bytes (raw r||s)");
+				return SetError(kFormat("{} signature must be {} bytes (raw r||s)", Key.GetJWSAlgorithm(), 2 * Scheme.iSize));
 			}
 
 			// reconstruct DER from raw r||s
 			KUniquePtr<BIGNUM, ::BN_free> pR(::BN_bin2bn(
-				reinterpret_cast<const unsigned char*>(sSignature.data()), 32, nullptr));
+				reinterpret_cast<const unsigned char*>(sSignature.data()), static_cast<int>(Scheme.iSize), nullptr));
 			KUniquePtr<BIGNUM, ::BN_free> pS(::BN_bin2bn(
-				reinterpret_cast<const unsigned char*>(sSignature.data() + 32), 32, nullptr));
+				reinterpret_cast<const unsigned char*>(sSignature.data() + Scheme.iSize), static_cast<int>(Scheme.iSize), nullptr));
 
 			ECDSA_SIG* pSig = ::ECDSA_SIG_new();
 
@@ -199,7 +238,7 @@ bool KECVerify::Verify(const KECKey& Key, KStringView sData, KStringView sSignat
 		return SetError(KDigest::GetOpenSSLError("cannot create MD context"));
 	}
 
-	if (::EVP_DigestVerifyInit(mdCtx.get(), nullptr, ::EVP_sha256(), nullptr, Key.GetEVPPKey()) != 1)
+	if (::EVP_DigestVerifyInit(mdCtx.get(), nullptr, Scheme.Digest, nullptr, Key.GetEVPPKey()) != 1)
 	{
 		return SetError(KDigest::GetOpenSSLError("DigestVerifyInit failed"));
 	}

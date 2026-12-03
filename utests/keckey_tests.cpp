@@ -7,6 +7,19 @@
 
 using namespace dekaf2;
 
+namespace {
+
+// the P-384 key of RFC 6979 Appendix A.2.6: the private key and the two
+// coordinates of the public key
+constexpr KStringView sRFC6979Private = "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA"
+                                        "9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5";
+constexpr KStringView sRFC6979X       = "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E"
+                                        "06AAE5286B300C64DEF8F0EA9055866064A254515480BC13";
+constexpr KStringView sRFC6979Y       = "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9"
+                                        "F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720";
+
+} // end of anonymous namespace
+
 TEST_CASE("KECKey")
 {
 	SECTION("default ctor is empty")
@@ -295,7 +308,7 @@ TEST_CASE("KECKey")
 		CHECK ( jOut["d"] == jJWK["d"] );
 	}
 
-	SECTION("CreateFromJWK refuses what is not a P-256 key")
+	SECTION("CreateFromJWK refuses what is no key on its curve")
 	{
 		KECKey Good(true);
 		auto jGood = Good.GetPrivateJWK();
@@ -313,7 +326,7 @@ TEST_CASE("KECKey")
 		jBad["crv"] = "P-384";
 		CHECK_FALSE ( Key.CreateFromJWK(jBad) );
 
-		// no curve at all is not P-256 either
+		// no curve at all is no curve of KECKey either
 		jBad = jGood;
 		jBad.erase("crv");
 		CHECK_FALSE ( Key.CreateFromJWK(jBad) );
@@ -333,6 +346,191 @@ TEST_CASE("KECKey")
 		// and a failed load leaves no earlier key behind
 		REQUIRE     ( Key.CreateFromJWK(jGood) );
 		CHECK_FALSE ( Key.CreateFromJWK(KJSON{}) );
+		CHECK       ( Key.empty() );
+	}
+
+	SECTION("the curve of a key")
+	{
+		// P-256 unless another curve is asked for
+		KECKey Key(true);
+		CHECK ( Key.GetCurve()        == KECKey::Curve::P256 );
+		CHECK ( Key.GetJWSAlgorithm() == "ES256"             );
+
+		REQUIRE ( Key.Generate(KECKey::Curve::P384) );
+		CHECK   ( Key.IsPrivateKey()                         );
+		CHECK   ( Key.GetCurve()        == KECKey::Curve::P384 );
+		CHECK   ( Key.GetJWSAlgorithm() == "ES384"             );
+
+		// the private key and both coordinates have 48 bytes
+		CHECK   ( Key.GetPrivateKeyRaw().size() == 48 );
+
+		auto sPub = Key.GetPublicKeyRaw();
+		REQUIRE ( sPub.size() == 97 );
+		CHECK   ( static_cast<unsigned char>(sPub[0]) == 0x04 );
+
+		// the constructor with a curve generates a key as well
+		KECKey Second(KECKey::Curve::P384);
+		REQUIRE_FALSE ( Second.empty() );
+		CHECK ( Second.GetCurve()        == KECKey::Curve::P384 );
+		CHECK ( Second.GetPublicKeyRaw() != sPub                );
+
+		// and a key that is generated anew takes the new curve
+		REQUIRE ( Key.Generate() );
+		CHECK   ( Key.GetCurve()               == KECKey::Curve::P256 );
+		CHECK   ( Key.GetPublicKeyRaw().size() == 65                  );
+	}
+
+	SECTION("P-384: PEM, raw and moved keys keep the curve")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		REQUIRE_FALSE ( Key.empty() );
+
+		auto sPrivRaw = Key.GetPrivateKeyRaw();
+		auto sPubRaw  = Key.GetPublicKeyRaw();
+
+		// a PEM key brings its curve
+		KECKey FromPEM(Key.GetPEM(true));
+		REQUIRE_FALSE ( FromPEM.empty() );
+		CHECK ( FromPEM.IsPrivateKey() );
+		CHECK ( FromPEM.GetCurve()         == KECKey::Curve::P384 );
+		CHECK ( FromPEM.GetPrivateKeyRaw() == sPrivRaw            );
+		CHECK ( FromPEM.GetPublicKeyRaw()  == sPubRaw             );
+
+		KECKey FromPublicPEM(Key.GetPEM(false));
+		REQUIRE_FALSE ( FromPublicPEM.empty()        );
+		CHECK_FALSE   ( FromPublicPEM.IsPrivateKey() );
+		CHECK ( FromPublicPEM.GetCurve()        == KECKey::Curve::P384 );
+		CHECK ( FromPublicPEM.GetPublicKeyRaw() == sPubRaw             );
+
+		// a raw key has its curve named
+		KECKey FromRaw;
+		REQUIRE ( FromRaw.CreateFromRaw(sPrivRaw, true, KECKey::Curve::P384) );
+		CHECK   ( FromRaw.IsPrivateKey() );
+		CHECK   ( FromRaw.GetCurve()        == KECKey::Curve::P384 );
+		CHECK   ( FromRaw.GetPublicKeyRaw() == sPubRaw             );
+
+		REQUIRE     ( FromRaw.CreateFromRaw(sPubRaw, false, KECKey::Curve::P384) );
+		CHECK_FALSE ( FromRaw.IsPrivateKey() );
+		CHECK       ( FromRaw.GetPublicKeyRaw() == sPubRaw );
+
+		// the bytes of a key on one curve are no key on the other
+		KECKey P256(true);
+		CHECK_FALSE ( FromRaw.CreateFromRaw(sPrivRaw, true ) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(sPubRaw , false) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(P256.GetPrivateKeyRaw(), true , KECKey::Curve::P384) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(P256.GetPublicKeyRaw() , false, KECKey::Curve::P384) );
+		CHECK       ( FromRaw.empty() );
+
+		// a moved key
+		KECKey Moved(std::move(Key));
+		CHECK ( Moved.GetCurve()        == KECKey::Curve::P384 );
+		CHECK ( Moved.GetPublicKeyRaw() == sPubRaw             );
+
+		KECKey Assigned;
+		Assigned = std::move(Moved);
+		CHECK ( Assigned.GetCurve()         == KECKey::Curve::P384 );
+		CHECK ( Assigned.GetPrivateKeyRaw() == sPrivRaw            );
+	}
+
+	SECTION("P-384: known-answer test (RFC 6979 Appendix A.2.6)")
+	{
+		// the import computes the public key from the private key
+		KECKey Key;
+		REQUIRE ( Key.CreateFromRaw(kUnHex(sRFC6979Private), true, KECKey::Curve::P384) );
+		CHECK   ( Key.GetPublicKeyRaw() == KString("\x04") + kUnHex(sRFC6979X) + kUnHex(sRFC6979Y) );
+
+		// the same three numbers in base64url
+		auto jJWK = Key.GetPrivateJWK();
+		CHECK ( jJWK.size() == 5       );
+		CHECK ( jJWK["kty"] == "EC"    );
+		CHECK ( jJWK["crv"] == "P-384" );
+		CHECK ( jJWK["x"]   == "7DpOQVtOGaRWhhgCn0J_pdqai8SukuAuBqrlKGswDGTe-PDqkFWGYGSiVFFUgLwT" );
+		CHECK ( jJWK["y"]   == "gBXZty19VyROqO-awMYhiWcIpZNn-d-59UyoSz8cnbEoiyMcOuDU_nNE_SUzJkcg" );
+		CHECK ( jJWK["d"]   == "a509rS4bjBwFsZh1tmWfTeI8O2Z78pe6mqR3QHhxN9iW1XJOTHCoJfhyyepg0u31" );
+	}
+
+	SECTION("P-384: JWK round-trip")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		REQUIRE_FALSE ( Key.empty() );
+
+		auto jPublic = Key.GetPublicJWK();
+		CHECK ( jPublic.size() == 4       );
+		CHECK ( jPublic["crv"] == "P-384" );
+
+		KECKey Public;
+		REQUIRE     ( Public.CreateFromJWK(jPublic) );
+		CHECK_FALSE ( Public.IsPrivateKey() );
+		CHECK       ( Public.GetCurve()        == KECKey::Curve::P384   );
+		CHECK       ( Public.GetPublicKeyRaw() == Key.GetPublicKeyRaw() );
+
+		KECKey Private;
+		REQUIRE ( Private.CreateFromJWK(Key.GetPrivateJWK()) );
+		CHECK   ( Private.IsPrivateKey() );
+		CHECK   ( Private.GetCurve()         == KECKey::Curve::P384    );
+		CHECK   ( Private.GetPrivateKeyRaw() == Key.GetPrivateKeyRaw() );
+
+		// the algorithm of a JWKS entry is the one of the curve, unless it is named
+		auto jDefault = Key.GetPublicJWK("key-1");
+		auto jNamed   = Key.GetPublicJWK("key-1", "other");
+		CHECK ( jDefault["alg"] == "ES384" );
+		CHECK ( jNamed["alg"]   == "other" );
+
+		// the coordinates of one curve under the name of the other
+		auto jBad = jPublic;
+		jBad["crv"] = "P-256";
+		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
+
+		// and a curve that KECKey does not have
+		jBad["crv"] = "P-521";
+		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
+		CHECK       ( Public.empty() );
+	}
+
+	SECTION("P-384: ECDH shared secret")
+	{
+		KECKey Alice(KECKey::Curve::P384);
+		KECKey Bob  (KECKey::Curve::P384);
+		REQUIRE_FALSE ( Alice.empty() );
+		REQUIRE_FALSE ( Bob.empty()   );
+
+		auto sSecretA = Alice.DeriveSharedSecret(Bob.GetPublicKeyRaw());
+		auto sSecretB = Bob.DeriveSharedSecret(Alice.GetPublicKeyRaw());
+
+		REQUIRE ( sSecretA.size() == 48 );
+		CHECK   ( sSecretA == sSecretB  );
+
+		// keys on two curves have no shared secret
+		KECKey Carol(true);
+		CHECK ( Alice.DeriveSharedSecret(Carol.GetPublicKeyRaw()).empty() );
+		CHECK ( Carol.DeriveSharedSecret(Alice.GetPublicKeyRaw()).empty() );
+	}
+
+	SECTION("CreateFromPEM refuses a key that is on no curve of KECKey")
+	{
+		// a public key on the curve P-521
+		constexpr KStringView sP521 = R"(-----BEGIN PUBLIC KEY-----
+MIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQBoHYuz3RB5FI2TvGF1qrLgAZqTD50
+PGkq0Rxk+N6CblZjcE3E9i02Up37E1gKE1SuzgjS+RJlhsYMv5YuiPtMmOIBnjji
+2Js1gtocogFclZ5fms+gz9m9xdwcynALuiSeEFxVP1/sUfiGAVWgidUMPNkjRazQ
+f3egWCJ8wdVtrCFtew8=
+-----END PUBLIC KEY-----
+)";
+
+		// an Ed25519 public key
+		constexpr KStringView sEd25519 = R"(-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAtgUbiLoH8/mXVTulGDV6uT6bdQXBwUtX6PKwjRDx2uo=
+-----END PUBLIC KEY-----
+)";
+
+		KECKey Key(true);
+		REQUIRE_FALSE ( Key.empty() );
+
+		CHECK_FALSE ( Key.CreateFromPEM(sP521) );
+		CHECK       ( Key.empty()    );
+		CHECK       ( Key.HasError() );
+
+		CHECK_FALSE ( Key.CreateFromPEM(sEd25519) );
 		CHECK       ( Key.empty() );
 	}
 }
@@ -507,5 +705,63 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+vBTaqGkLb+7vMaOHRkL8TFQF1SD
 
 		CHECK ( sRaw.size() == 64 );
 		CHECK ( Verifier.Verify(Key, sData, sRaw) );
+	}
+
+	SECTION("ES384: Sign + Verify with a P-384 key")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		REQUIRE_FALSE ( Key.empty() );
+
+		KECSign   Signer;
+		KECVerify Verifier;
+
+		KString sData = "the quick brown fox";
+
+		// r and s have 48 bytes each
+		auto sSig = Signer.Sign(Key, sData);
+		REQUIRE     ( sSig.size() == 96 );
+		CHECK       ( Verifier.Verify(Key, sData, sSig) );
+		CHECK_FALSE ( Verifier.Verify(Key, "tampered data", sSig) );
+
+		// with the public key only
+		KECKey Public;
+		REQUIRE ( Public.CreateFromRaw(Key.GetPublicKeyRaw(), false, KECKey::Curve::P384) );
+		CHECK   ( Verifier.Verify(Public, sData, sSig) );
+
+		// a changed bit
+		auto sChanged = sSig;
+		sChanged[95] ^= 0x01;
+		CHECK_FALSE ( Verifier.Verify(Key, sData, sChanged) );
+
+		// the DER format
+		auto sDER = Signer.Sign(Key, sData, KECSign::Format::Der);
+		REQUIRE     ( sDER.size() >= 8   );
+		CHECK       ( sDER.size() <= 104 );
+		CHECK       ( Verifier.Verify(Key, sData, sDER, KECVerify::Format::Der) );
+		CHECK_FALSE ( Verifier.Verify(Key, sData, sDER) );
+
+		// a signature does not verify with a key on the other curve
+		KECKey P256(true);
+		auto sSig256 = Signer.Sign(P256, sData);
+		REQUIRE     ( sSig256.size() == 64 );
+		CHECK_FALSE ( Verifier.Verify(Key , sData, sSig256) );
+		CHECK_FALSE ( Verifier.Verify(P256, sData, sSig   ) );
+	}
+
+	SECTION("ES384: known-answer test (RFC 6979 Appendix A.2.6)")
+	{
+		// the public key of the RFC, and its signature of "sample" with SHA-384
+		KECKey Key;
+		REQUIRE ( Key.CreateFromRaw(KString("\x04") + kUnHex(sRFC6979X) + kUnHex(sRFC6979Y), false, KECKey::Curve::P384) );
+
+		auto sSig = kUnHex("94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA7"
+		                   "3D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46"
+		                   "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526"
+		                   "203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8");
+
+		KECVerify Verifier;
+
+		CHECK       ( Verifier.Verify(Key, "sample", sSig) );
+		CHECK_FALSE ( Verifier.Verify(Key, "simple", sSig) );
 	}
 }

@@ -827,7 +827,15 @@ void AdminUI::ShowDashboard (KRESTServer& HTTP)
 			const auto tNow = KUnixTime::now();
 
 			auto Table = sec.Add<html::ui::Table>();
-			Table.Headers({ "Outlet", "Remote", "Connected", "Conns", "RX", "TX", "" });
+
+			if (m_Config.bAESPayload)
+			{
+				Table.Headers({ "Outlet", "Remote", "Connected", "Key exchange", "Conns", "RX", "TX", "" });
+			}
+			else
+			{
+				Table.Headers({ "Outlet", "Remote", "Connected", "Conns", "RX", "TX", "" });
+			}
 
 			for (const auto& at : Connected)
 			{
@@ -844,6 +852,12 @@ void AdminUI::ShowDashboard (KRESTServer& HTTP)
 				Row.Add<html::TableData>().Add<html::Link>(s_sOutletsURL, at.sOutlet);
 				Row.Add<html::TableData>(at.EndpointAddr.Serialize());
 				Row.Add<html::TableData>(sDur);
+
+				if (m_Config.bAESPayload)
+				{
+					Row.Add<html::TableData>(at.Tunnel->GetKeyExchange());
+				}
+
 				Row.Add<html::TableData>(kFormat("{}", iConn)).SetAttribute("class", "num");
 				Row.Add<html::TableData>(kFormBytes(iRx)).SetAttribute("class", "num");
 				Row.Add<html::TableData>(kFormBytes(iTx)).SetAttribute("class", "num");
@@ -2031,7 +2045,15 @@ void AdminUI::ShowInlets (KRESTServer& HTTP)
 			const auto tNow = KUnixTime::now();
 
 			auto Table = sec.Add<html::ui::Table>();
-			Table.Headers({ "Inlet", "From", "Connected", "Channels", "RX", "TX" });
+
+			if (m_Config.bAESPayload)
+			{
+				Table.Headers({ "Inlet", "From", "Connected", "Key exchange", "Channels", "RX", "TX" });
+			}
+			else
+			{
+				Table.Headers({ "Inlet", "From", "Connected", "Channels", "RX", "TX" });
+			}
 
 			for (const auto& c : Live)
 			{
@@ -2039,6 +2061,12 @@ void AdminUI::ShowInlets (KRESTServer& HTTP)
 				Row.Add<html::TableData>(c.sName);
 				Row.Add<html::TableData>(c.EndpointAddr.Serialize());
 				Row.Add<html::TableData>(FormatDuration(tNow - c.tConnected));
+
+				if (m_Config.bAESPayload)
+				{
+					Row.Add<html::TableData>(c.Tunnel->GetKeyExchange());
+				}
+
 				Row.Add<html::TableData>(kFormat("{}", c.Tunnel->GetConnectionCount()))
 				   .SetAttribute("class", "num");
 				Row.Add<html::TableData>(kFormBytes(c.Tunnel->GetBytesRx()))
@@ -3600,6 +3628,28 @@ void AdminUI::ShowSettings (KRESTServer& HTTP)
 
 		if (m_Config.bAESPayload)
 		{
+			KStringView sKeyExchange;
+
+			switch (m_Config.KeyExchange)
+			{
+				case KTunnel::Config::Classic:
+					sKeyExchange = "X25519 (-key-exchange classic)";
+					break;
+
+				case KTunnel::Config::PreferHybrid:
+#if DEKAF2_HAS_MLKEM
+					sKeyExchange = "X25519 with ML-KEM-1024 for peers that have it, else X25519";
+#else
+					sKeyExchange = "X25519 (built without ML-KEM, which needs OpenSSL 3.5 or newer)";
+#endif
+					break;
+
+				case KTunnel::Config::RequireHybrid:
+					sKeyExchange = "X25519 with ML-KEM-1024 (-key-exchange require-hybrid)";
+					break;
+			}
+
+			Table.AddRow({ "Key exchange", sKeyExchange });
 			Table.AddRow({ "Identity key", m_Config.sIdentityKeyPath });
 		}
 

@@ -953,7 +953,16 @@ void RelayServer::ControlStream(std::unique_ptr<KIOStreamSocket> Stream)
 	{
 		RegisterActiveTunnel(sOutlet, EndpointAddress, Tunnel);
 		bRegistered = true;
-		m_Config.Message("[control]: tunnel '{}' active from {}", sOutlet, EndpointAddress);
+
+		if (TunnelCfg.bAESPayload)
+		{
+			m_Config.Message("[control]: tunnel '{}' active from {}, key exchange {}",
+			                 sOutlet, EndpointAddress, Tunnel->GetKeyExchange());
+		}
+		else
+		{
+			m_Config.Message("[control]: tunnel '{}' active from {}", sOutlet, EndpointAddress);
+		}
 	}
 	else
 	{
@@ -2683,6 +2692,11 @@ void OutletHost::Run()
 			};
 			auto Guard = KScopeGuard<decltype(ClearTunnel)>(ClearTunnel);
 
+			if (TunnelCfg.bAESPayload)
+			{
+				m_Config.Message("key exchange: {}", Tunnel.GetKeyExchange());
+			}
+
 			m_Config.Message("control stream opened - now waiting for data streams");
 
 			Connected.clear();
@@ -2896,6 +2910,11 @@ void InletHost::Run ()
 			auto ClearTunnel = [this]() noexcept { m_Tunnel.unique()->reset(); };
 			auto Guard = KScopeGuard<decltype(ClearTunnel)>(ClearTunnel);
 
+			if (TunnelCfg.bAESPayload)
+			{
+				m_Config.Message("key exchange: {}", Tunnel->GetKeyExchange());
+			}
+
 			m_Config.Message("inlet connected - local ports are live");
 
 			Connected.clear();
@@ -2980,6 +2999,32 @@ int Tunnel::Main(int argc, char** argv)
 	Options.Option("aes")
 	       .Help("encrypt payload with AES on top of the websocket. Engages the v2 X25519+Ed25519+HKDF handshake — the server signs every handshake with its long-term identity key, and the connecting side checks the fingerprint against -trust-fingerprint or known_servers (or, with -trust-on-first-use, prompts interactively). Provides forward secrecy and protects against an active TLS-intercepting middlebox even where the local TLS trust store itself cannot be trusted.")
 	       .Set(m_Config.bAESPayload, true);
+	Options.Option("key-exchange <mode>")
+	       .Help("with -aes: the key exchange of the handshake. 'prefer-hybrid' (the default) takes X25519 together with ML-KEM-1024 when the other side has it too, and X25519 alone otherwise. 'require-hybrid' opens no tunnel with a side that does not have it. 'classic' takes X25519 alone. The hybrid exchange needs a ktunnel built with OpenSSL 3.5 or newer on both sides.")
+	       .Callback([this](KStringViewZ sValue)
+	       {
+	           if (sValue == "prefer-hybrid")
+	           {
+	               m_Config.KeyExchange = KTunnel::Config::PreferHybrid;
+	           }
+	           else if (sValue == "require-hybrid")
+	           {
+#if DEKAF2_HAS_MLKEM
+	               m_Config.KeyExchange = KTunnel::Config::RequireHybrid;
+#else
+	               throw KOptions::WrongParameterError("require-hybrid needs a ktunnel built with OpenSSL 3.5 or newer");
+#endif
+	           }
+	           else if (sValue == "classic")
+	           {
+	               m_Config.KeyExchange = KTunnel::Config::Classic;
+	           }
+	           else
+	           {
+	               throw KOptions::WrongParameterError(
+	                   kFormat("bad key exchange '{}' - expected prefer-hybrid, require-hybrid or classic", sValue));
+	           }
+	       });
 	Options.Option("to,timeout <seconds>")
 	       .Help("data connection timeout in seconds (default 30). Stateful relay: a value saved on the admin "
 	             "UI's settings page overrides this at the next start.")

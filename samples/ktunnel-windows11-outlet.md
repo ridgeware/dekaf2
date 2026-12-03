@@ -139,6 +139,7 @@ streams`. Stop with `Ctrl-C`. Only once that works, set it up as a service.
 | `-secret-file <path>`     | Runtime alternative to `-s`: read the secret from a file, kept out of the persisted service.    |
 | `-aes`                    | Optional: X25519+Ed25519+HKDF handshake, identity pinning + forward secrecy on top of TLS.      |
 | `-trust-fingerprint <fp>` | With `-aes`: accept exactly this server fingerprint (from `ktunnel -fingerprint`).              |
+| `-key-exchange <mode>`    | With `-aes`: `prefer-hybrid` (default: ML-KEM-1024 if both have it), `require-hybrid`, `classic` |
 | `-to, --timeout <s>`      | Timeout / reconnect interval in seconds (default 30).                                           |
 
 > For a **headless service** always use `-trust-fingerprint`, **not**

@@ -769,9 +769,10 @@ bool KQuicConnection::Handshake()
 	if (kWouldLog(2))
 	{
 		auto cipher = ::SSL_get_current_cipher(m_SSL.get());
-		kDebug(2, "QUIC handshake successful, {}, cipher {}, ALPN '{}', congestion control {}",
+		kDebug(2, "QUIC handshake successful, {}, cipher {}, group {}, ALPN '{}', congestion control {}",
 		       cipher ? ::SSL_CIPHER_get_version(cipher) : "?",
 		       cipher ? ::SSL_CIPHER_get_name(cipher)    : "?",
+		       KTLSContext::GetNegotiatedGroup(m_SSL.get()),
 		       GetALPN(),
 		       ToString(m_CongestionControl));
 	}

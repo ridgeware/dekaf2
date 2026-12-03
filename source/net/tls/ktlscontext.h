@@ -278,6 +278,14 @@ public:
 	static KString SetClientIdentity(ssl_st* ssl, KStringView sHostname, bool bVerifyCert);
 	//-----------------------------------------------------------------------------
 
+	//-----------------------------------------------------------------------------
+	/// Get the name of the key exchange group negotiated in the handshake of a TLS
+	/// connection, e.g. "X25519MLKEM768" or "secp384r1", in the spelling of the TLS library.
+	/// @param ssl the connection, may be nullptr
+	/// @returns the group name - empty before the handshake, without a connection, and with OpenSSL < 3.0
+	static KStringView GetNegotiatedGroup(ssl_st* ssl);
+	//-----------------------------------------------------------------------------
+
 //----------
 private:
 //----------

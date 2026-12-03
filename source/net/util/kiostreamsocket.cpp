@@ -323,19 +323,7 @@ KStringView KIOStreamSocket::GetALPN()
 KStringView KIOStreamSocket::GetTLSGroup()
 //-----------------------------------------------------------------------------
 {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-	auto SSL = GetNativeTLSHandle();
-
-	// there is no session before the handshake, and not every OpenSSL version
-	// checks for that in its group queries
-	if (SSL && ::SSL_get_session(SSL))
-	{
-		// SSL_get_negotiated_group() is a macro
-		return ::SSL_group_to_name(SSL, static_cast<int>(SSL_get_negotiated_group(SSL)));
-	}
-#endif
-
-	return {};
+	return KTLSContext::GetNegotiatedGroup(GetNativeTLSHandle());
 
 } // GetTLSGroup
 

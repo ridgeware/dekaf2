@@ -1320,5 +1320,23 @@ KString KTLSContext::SetClientIdentity(ssl_st* ssl, KStringView sHostname, bool 
 
 } // SetClientIdentity
 
+//-----------------------------------------------------------------------------
+KStringView KTLSContext::GetNegotiatedGroup(ssl_st* ssl)
+//-----------------------------------------------------------------------------
+{
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+	// there is no session before the handshake, and not every OpenSSL version
+	// checks for that in its group queries
+	if (ssl && ::SSL_get_session(ssl))
+	{
+		// SSL_get_negotiated_group() is a macro
+		return ::SSL_group_to_name(ssl, static_cast<int>(SSL_get_negotiated_group(ssl)));
+	}
+#endif
+
+	return {};
+
+} // GetNegotiatedGroup
+
 DEKAF2_NAMESPACE_END
 

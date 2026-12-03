@@ -18,6 +18,34 @@ constexpr KStringView sRFC6979X       = "EC3A4E415B4E19A4568618029F427FA5DA9A8BC
 constexpr KStringView sRFC6979Y       = "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9"
                                         "F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720";
 
+// the P-521 key of RFC 6979 Appendix A.2.7, each number in its 66 bytes
+constexpr KStringView sRFC6979Private521 = "00FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0"
+                                           "018FEE8C86E1B68C7E75CAA896EB32F1F47C70855836"
+                                           "A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83538";
+constexpr KStringView sRFC6979X521       = "01894550D0785932E00EAA23B694F213F8C3121F86DC"
+                                           "97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7"
+                                           "F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4";
+constexpr KStringView sRFC6979Y521       = "00493101C962CD4D2FDDF782285E64584139C2F91B47"
+                                           "F87FF82354D6630F746A28A0DB25741B5B34A828008B"
+                                           "22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5";
+
+//-----------------------------------------------------------------------------
+/// the P-521 key of RFC 7515 Appendix A.4
+const KJSON& RFC7515Key()
+//-----------------------------------------------------------------------------
+{
+	static const KJSON s_jKey
+	{
+		{ "kty", "EC"    },
+		{ "crv", "P-521" },
+		{ "x"  , "AekpBQ8ST8a8VcfVOTNl353vSrDCLLJXmPk06wTjxrrjcBpXp5EOnYG_NjFZ6OvLFV1jSfS9tsz4qUxcWceqwQGk" },
+		{ "y"  , "ADSmRA43Z1DSNx_RvcLI87cdL07l6jQyyBXMoxVg_l2Th-x3S1WDhjDly79ajL4Kkd0AZMaZmh9ubmf63e3kyMj2" },
+		{ "d"  , "AY5pb7A0UFiB3RELSD64fTLOSV_jazdF7fLYyuTw8lOfRhWg6Y6rUrPAxerEzgdRhajnu0ferB0d53vM9mE15j2C" }
+	};
+
+	return s_jKey;
+}
+
 } // end of anonymous namespace
 
 TEST_CASE("KECKey")
@@ -503,8 +531,11 @@ TEST_CASE("KECKey")
 		jBad["crv"] = "P-256";
 		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
 
-		// and a curve that KECKey does not have
 		jBad["crv"] = "P-521";
+		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
+
+		// and a curve that KECKey does not have
+		jBad["crv"] = "secp256k1";
 		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
 		CHECK       ( Public.empty() );
 	}
@@ -528,14 +559,164 @@ TEST_CASE("KECKey")
 		CHECK ( Carol.DeriveSharedSecret(Alice.GetPublicKeyRaw()).empty() );
 	}
 
-	SECTION("CreateFromPEM refuses a key that is on no curve of KECKey")
+	SECTION("P-521: generated, PEM, raw and moved keys keep the curve")
 	{
-		// a public key on the curve P-521
-		constexpr KStringView sP521 = R"(-----BEGIN PUBLIC KEY-----
+		KECKey Key(KECKey::Curve::P521);
+		REQUIRE_FALSE ( Key.empty() );
+		CHECK ( Key.IsPrivateKey()                           );
+		CHECK ( Key.GetCurve()        == KECKey::Curve::P521 );
+		CHECK ( Key.GetJWSAlgorithm() == "ES512"             );
+
+		// 521 bits: the private key and both coordinates have 66 bytes
+		auto sPrivRaw = Key.GetPrivateKeyRaw();
+		auto sPubRaw  = Key.GetPublicKeyRaw();
+
+		REQUIRE ( sPrivRaw.size() == 66  );
+		REQUIRE ( sPubRaw.size()  == 133 );
+		CHECK   ( static_cast<unsigned char>(sPubRaw[0]) == 0x04 );
+
+		// a PEM key brings its curve
+		KECKey FromPEM(Key.GetPEM(true));
+		REQUIRE_FALSE ( FromPEM.empty() );
+		CHECK ( FromPEM.IsPrivateKey() );
+		CHECK ( FromPEM.GetCurve()         == KECKey::Curve::P521 );
+		CHECK ( FromPEM.GetPrivateKeyRaw() == sPrivRaw            );
+		CHECK ( FromPEM.GetPublicKeyRaw()  == sPubRaw             );
+
+		KECKey FromPublicPEM(Key.GetPEM(false));
+		REQUIRE_FALSE ( FromPublicPEM.empty()        );
+		CHECK_FALSE   ( FromPublicPEM.IsPrivateKey() );
+		CHECK ( FromPublicPEM.GetCurve()        == KECKey::Curve::P521 );
+		CHECK ( FromPublicPEM.GetPublicKeyRaw() == sPubRaw             );
+
+		// a public key of the openssl command
+		KECKey FromCommand(R"(-----BEGIN PUBLIC KEY-----
 MIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQBoHYuz3RB5FI2TvGF1qrLgAZqTD50
 PGkq0Rxk+N6CblZjcE3E9i02Up37E1gKE1SuzgjS+RJlhsYMv5YuiPtMmOIBnjji
 2Js1gtocogFclZ5fms+gz9m9xdwcynALuiSeEFxVP1/sUfiGAVWgidUMPNkjRazQ
 f3egWCJ8wdVtrCFtew8=
+-----END PUBLIC KEY-----
+)");
+		REQUIRE_FALSE ( FromCommand.empty() );
+		CHECK ( FromCommand.GetCurve()               == KECKey::Curve::P521 );
+		CHECK ( FromCommand.GetPublicKeyRaw().size() == 133                 );
+
+		// a raw key has its curve named
+		KECKey FromRaw;
+		REQUIRE ( FromRaw.CreateFromRaw(sPrivRaw, true, KECKey::Curve::P521) );
+		CHECK   ( FromRaw.IsPrivateKey() );
+		CHECK   ( FromRaw.GetCurve()        == KECKey::Curve::P521 );
+		CHECK   ( FromRaw.GetPublicKeyRaw() == sPubRaw             );
+
+		REQUIRE     ( FromRaw.CreateFromRaw(sPubRaw, false, KECKey::Curve::P521) );
+		CHECK_FALSE ( FromRaw.IsPrivateKey() );
+		CHECK       ( FromRaw.GetPublicKeyRaw() == sPubRaw );
+
+		// the bytes of a key on one curve are no key on another
+		KECKey P384(KECKey::Curve::P384);
+		CHECK_FALSE ( FromRaw.CreateFromRaw(sPrivRaw, true ) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(sPubRaw , false, KECKey::Curve::P384) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(P384.GetPrivateKeyRaw(), true , KECKey::Curve::P521) );
+		CHECK_FALSE ( FromRaw.CreateFromRaw(P384.GetPublicKeyRaw() , false, KECKey::Curve::P521) );
+		CHECK       ( FromRaw.empty() );
+
+		// a moved key
+		KECKey Moved(std::move(Key));
+		CHECK ( Moved.GetCurve()        == KECKey::Curve::P521 );
+		CHECK ( Moved.GetPublicKeyRaw() == sPubRaw             );
+
+		KECKey Assigned;
+		Assigned = std::move(Moved);
+		CHECK ( Assigned.GetCurve()         == KECKey::Curve::P521 );
+		CHECK ( Assigned.GetPrivateKeyRaw() == sPrivRaw            );
+	}
+
+	SECTION("P-521: known-answer test (RFC 6979 Appendix A.2.7)")
+	{
+		// the import computes the public key from the private key
+		KECKey Key;
+		REQUIRE ( Key.CreateFromRaw(kUnHex(sRFC6979Private521), true, KECKey::Curve::P521) );
+		CHECK   ( Key.GetPublicKeyRaw() == KString("\x04") + kUnHex(sRFC6979X521) + kUnHex(sRFC6979Y521) );
+
+		// the same three numbers in base64url, with their leading zero bits
+		auto jJWK = Key.GetPrivateJWK();
+		CHECK ( jJWK.size() == 5       );
+		CHECK ( jJWK["kty"] == "EC"    );
+		CHECK ( jJWK["crv"] == "P-521" );
+		CHECK ( jJWK["x"]   == "AYlFUNB4WTLgDqojtpTyE_jDEh-G3JegTlpxZ9tOW803ESPUbkXba11TcKfyD7YzFV04_6FtK9dh3KxHS5ovUCOk" );
+		CHECK ( jJWK["y"]   == "AEkxAclizU0v3feCKF5kWEE5wvkbR_h_-CNU1mMPdGoooNsldBtbNKgoAIsirMI_kk-q-9TTP4HqZpVt_qor_fz1" );
+		CHECK ( jJWK["d"]   == "APrQbapiujsl0vtAEz2nVyBd5n9bsAGP7oyG4baMfnXKqJbrMvH0fHCFWDam0W_MFGb22PvsZ9uJ7AwIsOmWuDU4" );
+
+		// the thumbprint is a SHA-256 for this curve as well, computed with another implementation
+		CHECK ( Key.GetJWKThumbprint() == "YEV1EIv9vYLGY_GThCEOLkeymqP0eeXUU7MmlJhqgGA" );
+	}
+
+	SECTION("P-521: JWK (RFC 7515 Appendix A.4)")
+	{
+		auto& jJWK = RFC7515Key();
+
+		// the import computes the point from d and compares it with x and y
+		KECKey Private;
+		REQUIRE ( Private.CreateFromJWK(jJWK) );
+		CHECK   ( Private.IsPrivateKey() );
+		CHECK   ( Private.GetCurve() == KECKey::Curve::P521 );
+
+		auto jOut = Private.GetPrivateJWK();
+		CHECK ( jOut["x"] == jJWK["x"] );
+		CHECK ( jOut["y"] == jJWK["y"] );
+		CHECK ( jOut["d"] == jJWK["d"] );
+
+		KECKey Public;
+		REQUIRE     ( Public.CreateFromJWK(Private.GetPublicJWK()) );
+		CHECK_FALSE ( Public.IsPrivateKey() );
+		CHECK       ( Public.GetCurve()        == KECKey::Curve::P521       );
+		CHECK       ( Public.GetPublicKeyRaw() == Private.GetPublicKeyRaw() );
+
+		// the algorithm of a JWKS entry is the one of the curve
+		CHECK ( Private.GetPublicJWK("key-1")["alg"] == "ES512" );
+
+		// The y of this key starts with a zero byte. A coordinate has the full
+		// size of the curve (RFC 7518 section 6.2.1), without that byte it is refused.
+		auto sY = KBase64Url::Decode(jJWK["y"].String());
+		REQUIRE ( sY.size() == 66 );
+		REQUIRE ( sY[0]     == 0  );
+
+		auto jBad = Private.GetPublicJWK();
+		jBad["y"] = KBase64Url::Encode(sY.Mid(1));
+		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
+
+		// the coordinates of one curve under the name of another
+		jBad = Private.GetPublicJWK();
+		jBad["crv"] = "P-384";
+		CHECK_FALSE ( Public.CreateFromJWK(jBad) );
+		CHECK       ( Public.empty() );
+	}
+
+	SECTION("P-521: ECDH shared secret")
+	{
+		KECKey Alice(KECKey::Curve::P521);
+		KECKey Bob  (KECKey::Curve::P521);
+		REQUIRE_FALSE ( Alice.empty() );
+		REQUIRE_FALSE ( Bob.empty()   );
+
+		auto sSecretA = Alice.DeriveSharedSecret(Bob.GetPublicKeyRaw());
+		auto sSecretB = Bob.DeriveSharedSecret(Alice.GetPublicKeyRaw());
+
+		REQUIRE ( sSecretA.size() == 66 );
+		CHECK   ( sSecretA == sSecretB  );
+
+		// keys on two curves have no shared secret
+		KECKey Carol(KECKey::Curve::P384);
+		CHECK ( Alice.DeriveSharedSecret(Carol.GetPublicKeyRaw()).empty() );
+		CHECK ( Carol.DeriveSharedSecret(Alice.GetPublicKeyRaw()).empty() );
+	}
+
+	SECTION("CreateFromPEM refuses a key that is on no curve of KECKey")
+	{
+		// a public key on the curve secp256k1
+		constexpr KStringView sSecp256k1 = R"(-----BEGIN PUBLIC KEY-----
+MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEjenBFgpRO6b8SdWHrgy9+usScg91xler
+bc7px+ueWeIaOfjHd97J4GZGBkIqRdGfIC5YzvMCU7fZGGaxHNt44Q==
 -----END PUBLIC KEY-----
 )";
 
@@ -548,7 +729,7 @@ MCowBQYDK2VwAyEAtgUbiLoH8/mXVTulGDV6uT6bdQXBwUtX6PKwjRDx2uo=
 		KECKey Key(true);
 		REQUIRE_FALSE ( Key.empty() );
 
-		CHECK_FALSE ( Key.CreateFromPEM(sP521) );
+		CHECK_FALSE ( Key.CreateFromPEM(sSecp256k1) );
 		CHECK       ( Key.empty()    );
 		CHECK       ( Key.HasError() );
 
@@ -785,5 +966,77 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+vBTaqGkLb+7vMaOHRkL8TFQF1SD
 
 		CHECK       ( Verifier.Verify(Key, "sample", sSig) );
 		CHECK_FALSE ( Verifier.Verify(Key, "simple", sSig) );
+	}
+
+	SECTION("ES512: Sign + Verify with a P-521 key")
+	{
+		KECKey Key(KECKey::Curve::P521);
+		REQUIRE_FALSE ( Key.empty() );
+
+		KECSign   Signer;
+		KECVerify Verifier;
+
+		KString sData = "the quick brown fox";
+
+		// r and s have 66 bytes each
+		auto sSig = Signer.Sign(Key, sData);
+		REQUIRE     ( sSig.size() == 132 );
+		CHECK       ( Verifier.Verify(Key, sData, sSig) );
+		CHECK_FALSE ( Verifier.Verify(Key, "tampered data", sSig) );
+
+		// with the public key only
+		KECKey Public;
+		REQUIRE ( Public.CreateFromRaw(Key.GetPublicKeyRaw(), false, KECKey::Curve::P521) );
+		CHECK   ( Verifier.Verify(Public, sData, sSig) );
+
+		// a changed bit
+		auto sChanged = sSig;
+		sChanged[131] ^= 0x01;
+		CHECK_FALSE ( Verifier.Verify(Key, sData, sChanged) );
+
+		// the DER format
+		auto sDER = Signer.Sign(Key, sData, KECSign::Format::Der);
+		REQUIRE     ( sDER.size() >= 8   );
+		CHECK       ( sDER.size() <= 139 );
+		CHECK       ( Verifier.Verify(Key, sData, sDER, KECVerify::Format::Der) );
+		CHECK_FALSE ( Verifier.Verify(Key, sData, sDER) );
+
+		// a signature does not verify with a key on another curve
+		KECKey P384(KECKey::Curve::P384);
+		auto sSig384 = Signer.Sign(P384, sData);
+		REQUIRE     ( sSig384.size() == 96 );
+		CHECK_FALSE ( Verifier.Verify(Key , sData, sSig384) );
+		CHECK_FALSE ( Verifier.Verify(P384, sData, sSig   ) );
+	}
+
+	SECTION("ES512: known-answer tests (RFC 6979 Appendix A.2.7, RFC 7515 Appendix A.4)")
+	{
+		// the public key of RFC 6979, and its signature of "sample" with SHA-512
+		KECKey Key;
+		REQUIRE ( Key.CreateFromRaw(KString("\x04") + kUnHex(sRFC6979X521) + kUnHex(sRFC6979Y521), false, KECKey::Curve::P521) );
+
+		auto sSig = kUnHex("00C328FAFCBD79DD77850370C46325D987CB525569FB"
+		                   "63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606A"
+		                   "DD152B534931D7D4E8455CC91F9B15BF05EC36E377FA"
+		                   "00617CCE7CF5064806C467F678D3B4080D6F1CC50AF2"
+		                   "6CA209417308281B68AF282623EAA63E5B5C0723D8B8"
+		                   "C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A");
+
+		KECVerify Verifier;
+
+		CHECK       ( Verifier.Verify(Key, "sample", sSig) );
+		CHECK_FALSE ( Verifier.Verify(Key, "simple", sSig) );
+
+		// the JWS of RFC 7515: the header {"alg":"ES512"}, the payload "Payload" and the signature
+		KECKey JWSKey;
+		REQUIRE ( JWSKey.CreateFromJWK(RFC7515Key()) );
+
+		KStringView sSigned = "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZA";
+		auto sJWSSig = KBase64Url::Decode("AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZqwqT2SI-KGDKB34XO0aw_7Xdt"
+		                                  "AG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8KpEHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn");
+
+		REQUIRE     ( sJWSSig.size() == 132 );
+		CHECK       ( Verifier.Verify(JWSKey, sSigned, sJWSSig) );
+		CHECK_FALSE ( Verifier.Verify(JWSKey, "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZB", sJWSSig) );
 	}
 }

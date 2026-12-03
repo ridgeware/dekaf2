@@ -56,7 +56,7 @@ DEKAF2_NAMESPACE_BEGIN
 namespace {
 
 // bytes of r and of s on the largest curve
-constexpr std::size_t MaxNumberSize = 48;
+constexpr std::size_t MaxNumberSize = 66;
 
 //---------------------------------------------------------------------------
 struct SignatureScheme
@@ -68,7 +68,8 @@ struct SignatureScheme
 }; // SignatureScheme
 
 //---------------------------------------------------------------------------
-// ES256 and ES384 (RFC 7518 section 3.4): the digest has the size of the curve
+// ES256, ES384 and ES512 (RFC 7518 section 3.4): the digest has the size of the
+// curve, for P-521 it is the largest one of SHA-2
 SignatureScheme GetScheme(const KECKey& Key)
 //---------------------------------------------------------------------------
 {
@@ -76,6 +77,9 @@ SignatureScheme GetScheme(const KECKey& Key)
 	{
 		case KECKey::Curve::P384:
 			return { ::EVP_sha384(), 48 };
+
+		case KECKey::Curve::P521:
+			return { ::EVP_sha512(), 66 };
 
 		case KECKey::Curve::P256:
 			break;

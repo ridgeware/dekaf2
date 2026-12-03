@@ -43,18 +43,21 @@
 #pragma once
 
 /// @file keckey.h
-/// @brief Elliptic curve key management for the NIST curves P-256 and P-384
+/// @brief Elliptic curve key management for the NIST curves P-256, P-384 and P-521
 ///
 /// KECKey provides generation, import/export, and Elliptic Curve
 /// Diffie-Hellman (ECDH) key agreement for the NIST curves P-256
-/// (also known as secp256r1 or prime256v1) and P-384 (secp384r1).
-/// P-256 is the default, KECKey::Curve::P384 selects P-384.  It wraps
+/// (also known as secp256r1 or prime256v1), P-384 (secp384r1) and
+/// P-521 (secp521r1).  P-256 is the default, KECKey::Curve::P384 and
+/// KECKey::Curve::P521 select the other two.  It wraps
 /// the OpenSSL EVP_PKEY API and supports both OpenSSL 1.x and 3.x.
 ///
 /// @par Key formats
-/// - **Raw private key**: 32 bytes for P-256, 48 bytes for P-384 (the scalar d)
-/// - **Raw public key**: 65 bytes for P-256, 97 bytes for P-384, uncompressed
-///   (0x04 || x || y), where x and y are the big-endian coordinates on the curve
+/// - **Raw private key**: 32 bytes for P-256, 48 bytes for P-384, 66 bytes
+///   for P-521 (the scalar d)
+/// - **Raw public key**: 65 bytes for P-256, 97 bytes for P-384, 133 bytes
+///   for P-521, uncompressed (0x04 || x || y), where x and y are the
+///   big-endian coordinates on the curve
 /// - **PEM**: standard PEM-encoded EC private or public key
 ///
 /// @par ECDH key agreement (Diffie-Hellman on elliptic curves)
@@ -109,13 +112,14 @@
 ///   KString sRawPub = Key.GetPublicKeyRaw();      // 65 bytes
 /// @endcode
 ///
-/// @par P-384
+/// @par P-384 and P-521
 /// @code
 ///   KECKey Key(KECKey::Curve::P384);              // generate
 ///   KECKey FromPEM(sPEM);                         // a PEM key brings its curve
 ///
 ///   KECKey FromRaw;
 ///   FromRaw.CreateFromRaw(sRaw48Bytes, true, KECKey::Curve::P384);
+///   FromRaw.CreateFromRaw(sRaw66Bytes, true, KECKey::Curve::P521);
 /// @endcode
 ///
 /// @par JWK (JSON Web Key, RFC 7517 / RFC 7518)
@@ -150,8 +154,8 @@ DEKAF2_NAMESPACE_BEGIN
 /// @{
 
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// Elliptic curve key class for the NIST curves P-256 (secp256r1) and
-/// P-384 (secp384r1).
+/// Elliptic curve key class for the NIST curves P-256 (secp256r1),
+/// P-384 (secp384r1) and P-521 (secp521r1).
 ///
 /// Supports key generation, PEM and raw import/export, and ECDH shared
 /// secret derivation.  All operations report errors through the
@@ -160,6 +164,7 @@ DEKAF2_NAMESPACE_BEGIN
 /// P-256 provides ~128 bits of security and is the mandatory curve for
 /// Web Push (RFC 8291), VAPID (RFC 8292), and many TLS cipher suites.
 /// P-384 provides ~192 bits of security and is the curve of the CNSA 1.0 suite.
+/// P-521 provides ~256 bits of security.
 class DEKAF2_PUBLIC KECKey : public KErrorBase
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -172,7 +177,8 @@ public:
 	enum class Curve : uint8_t
 	{
 		P256, ///< NIST P-256 (secp256r1, prime256v1), signs with ES256
-		P384  ///< NIST P-384 (secp384r1), signs with ES384
+		P384, ///< NIST P-384 (secp384r1), signs with ES384
+		P521  ///< NIST P-521 (secp521r1), signs with ES512
 	};
 
 	/// default ctor (empty key)
@@ -228,7 +234,7 @@ public:
 	bool CreateFromPEM(KStringView sPEM, KStringViewZ sPassword = KStringViewZ{});
 
 	/// load a key from raw bytes (P-256: private key 32 bytes, public key 65 bytes
-	/// uncompressed, P-384: 48 and 97 bytes)
+	/// uncompressed, P-384: 48 and 97 bytes, P-521: 66 and 133 bytes)
 	/// @param sRawKey the raw key bytes
 	/// @param bIsPrivateKey true if the raw bytes represent a private key
 	/// @param curve the curve of the key, defaults to P-256
@@ -237,8 +243,8 @@ public:
 
 	/// load a key from a JWK (JSON Web Key, RFC 7518 section 6.2):
 	/// { "kty":"EC", "crv":"P-256", "x":..., "y":... } is a public key, with
-	/// the additional member "d" it is a private key. "crv" is "P-256" or
-	/// "P-384", and selects the curve. All other members
+	/// the additional member "d" it is a private key. "crv" is "P-256",
+	/// "P-384" or "P-521", and selects the curve. All other members
 	/// ("kid", "alg", "use", ..) are ignored. A private key whose "d" does
 	/// not belong to the point (x, y) is refused.
 	/// @param jJWK the JWK object
@@ -261,16 +267,17 @@ public:
 	Curve GetCurve() const { return m_Curve; }
 
 	/// get the JWS algorithm (RFC 7518) of a signature with this key
-	/// @return "ES256" for a P-256 key, "ES384" for a P-384 key
+	/// @return "ES256" for a P-256 key, "ES384" for a P-384 key, "ES512" for a P-521 key
 	DEKAF2_NODISCARD
 	KStringView GetJWSAlgorithm() const;
 
-	/// get the raw private key (32 bytes for P-256, 48 bytes for P-384)
+	/// get the raw private key (32 bytes for P-256, 48 bytes for P-384, 66 bytes for P-521)
 	/// @return raw private key bytes, empty on error
 	DEKAF2_NODISCARD
 	KString GetPrivateKeyRaw() const;
 
-	/// get the raw uncompressed public key (65 bytes for P-256, 97 bytes for P-384: 0x04 || x || y)
+	/// get the raw uncompressed public key (65 bytes for P-256, 97 bytes for P-384,
+	/// 133 bytes for P-521: 0x04 || x || y)
 	/// @return raw public key bytes, empty on error
 	DEKAF2_NODISCARD
 	KString GetPublicKeyRaw() const;
@@ -315,8 +322,9 @@ public:
 
 	/// perform ECDH key derivation with a peer's public key
 	/// @param sPeerPublicRaw the peer's uncompressed public key on the curve of this key
-	/// (65 bytes for P-256, 97 bytes for P-384)
-	/// @return the shared secret (32 bytes for P-256, 48 bytes for P-384), empty on error
+	/// (65 bytes for P-256, 97 bytes for P-384, 133 bytes for P-521)
+	/// @return the shared secret (32 bytes for P-256, 48 bytes for P-384, 66 bytes for P-521),
+	/// empty on error
 	DEKAF2_NODISCARD
 	KString DeriveSharedSecret(KStringView sPeerPublicRaw) const;
 

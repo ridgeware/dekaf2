@@ -43,23 +43,25 @@
 #pragma once
 
 /// @file kecsign.h
-/// @brief ECDSA signatures with ES256 (P-256 + SHA-256) and ES384 (P-384 + SHA-384)
+/// @brief ECDSA signatures with ES256 (P-256 + SHA-256), ES384 (P-384 + SHA-384)
+/// and ES512 (P-521 + SHA-512)
 ///
-/// KECSign and KECVerify implement the ES256 and ES384 digital signature
+/// KECSign and KECVerify implement the ES256, ES384 and ES512 digital signature
 /// algorithms as specified in RFC 7518 (JSON Web Algorithms).  ES256 combines
 /// ECDSA on the NIST P-256 curve with SHA-256 hashing, ES384 combines the
-/// curve P-384 with SHA-384.  The curve of the key selects the algorithm.
+/// curve P-384 with SHA-384, and ES512 the curve P-521 with SHA-512.  The curve
+/// of the key selects the algorithm.
 ///
 /// @par How ECDSA works (simplified)
-/// -# The signer hashes the message with SHA-256 (ES384: SHA-384).
+/// -# The signer hashes the message with SHA-256 (ES384: SHA-384, ES512: SHA-512).
 /// -# Using the private key and a random nonce, ECDSA produces two
-///    32-byte (ES384: 48-byte) integers (r, s) that form the signature.
+///    32-byte (ES384: 48-byte, ES512: 66-byte) integers (r, s) that form the signature.
 /// -# The verifier uses the public key, the original message, and the
 ///    signature to check validity — without ever needing the private key.
 ///
 /// @par Signature format
 /// By default KECSign returns the **raw r||s** concatenation (exactly
-/// 64 bytes, ES384: 96 bytes), not the DER-encoded ASN.1 format that OpenSSL uses
+/// 64 bytes, ES384: 96 bytes, ES512: 132 bytes), not the DER-encoded ASN.1 format that OpenSSL uses
 /// internally. This is the format required by JWS/JWT (RFC 7515) and
 /// VAPID (RFC 8292). With KECSign::Format::Der both classes use the
 /// DER format, which X.509, TLS and WebAuthn have.
@@ -79,12 +81,13 @@
 ///   bool bOK = Verifier.Verify(Key, "data to protect", sSig);
 /// @endcode
 ///
-/// @par ES384
+/// @par ES384 and ES512
 /// @code
 ///   KECKey Key(KECKey::Curve::P384);
 ///
 ///   KString sSig = KECSign().Sign(Key, "data to protect");
 ///   // sSig is exactly 96 bytes, Key.GetJWSAlgorithm() is "ES384"
+///   // with KECKey::Curve::P521 it is 132 bytes and "ES512"
 /// @endcode
 ///
 /// @par Verification with public key only
@@ -117,11 +120,11 @@ DEKAF2_NAMESPACE_BEGIN
 /// @{
 
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// Sign data with ES256 (ECDSA P-256 + SHA-256) or ES384 (ECDSA P-384 +
-/// SHA-384), as the curve of the key has it.
+/// Sign data with ES256 (ECDSA P-256 + SHA-256), ES384 (ECDSA P-384 +
+/// SHA-384) or ES512 (ECDSA P-521 + SHA-512), as the curve of the key has it.
 ///
-/// Produces a raw r||s signature of 64 bytes (ES384: 96 bytes) suitable for
-/// JWS/JWT and VAPID.
+/// Produces a raw r||s signature of 64 bytes (ES384: 96 bytes, ES512: 132 bytes)
+/// suitable for JWS/JWT and VAPID.
 /// The signer requires a KECKey that contains a private key.  Errors are
 /// reported through the KErrorBase interface.
 class DEKAF2_PUBLIC KECSign : public KErrorBase
@@ -135,12 +138,12 @@ public:
 	/// the format of a signature
 	enum class Format : uint8_t
 	{
-		Raw, ///< r||s, 64 bytes for ES256, 96 bytes for ES384
-		Der  ///< the ASN.1 sequence of r and s in DER, up to 72 bytes for ES256, 104 bytes for ES384
+		Raw, ///< r||s, 64 bytes for ES256, 96 bytes for ES384, 132 bytes for ES512
+		Der  ///< the ASN.1 sequence of r and s in DER, up to 72 bytes for ES256, 104 bytes for ES384, 139 bytes for ES512
 	};
 
-	/// sign data using the given private key, with ES256 for a P-256 key
-	/// and ES384 for a P-384 key
+	/// sign data using the given private key, with ES256 for a P-256 key,
+	/// ES384 for a P-384 key and ES512 for a P-521 key
 	/// @param Key the EC private key
 	/// @param sData the data to sign
 	/// @param format the format of the signature
@@ -151,11 +154,11 @@ public:
 }; // KECSign
 
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// Verify an ES256 (ECDSA P-256 + SHA-256) or ES384 (ECDSA P-384 + SHA-384)
-/// signature, as the curve of the key has it.
+/// Verify an ES256 (ECDSA P-256 + SHA-256), ES384 (ECDSA P-384 + SHA-384) or
+/// ES512 (ECDSA P-521 + SHA-512) signature, as the curve of the key has it.
 ///
 /// Accepts a KECKey with either a private or public key.  The signature
-/// is in raw r||s format (64 bytes, ES384: 96 bytes) by default, or in DER.  Returns true
+/// is in raw r||s format (64 bytes, ES384: 96 bytes, ES512: 132 bytes) by default, or in DER.  Returns true
 /// only if the signature is cryptographically valid for the given data
 /// and key.
 class DEKAF2_PUBLIC KECVerify : public KErrorBase
@@ -168,7 +171,8 @@ public:
 
 	using Format = KECSign::Format;
 
-	/// verify a signature, as ES256 for a P-256 key and as ES384 for a P-384 key
+	/// verify a signature, as ES256 for a P-256 key, as ES384 for a P-384 key
+	/// and as ES512 for a P-521 key
 	/// @param Key the EC public or private key
 	/// @param sData the original data
 	/// @param sSignature the signature

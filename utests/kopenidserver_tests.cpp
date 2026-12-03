@@ -1468,18 +1468,15 @@ TEST_CASE("KOpenIDServer signing key")
 		CHECK_FALSE ( Key.CreateFromPEM(KECKey(true).GetPEM(false)) );
 		CHECK       ( Key.empty() );
 
-		// a private key on the curve P-521, which is neither an RSA key nor on a curve of KECKey
-		constexpr KStringView sP521 = R"(-----BEGIN PRIVATE KEY-----
-MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIAKhktLXQZRwMp0g3N
-LuCkNnNxp5Mr3FmR1gn9Uj4beXywCeR84WoQ8GekV9Ct9rqZcaudC9XMYjpHm49X
-bcAJB12hgYkDgYYABAH7T2htWBm2NzFyBOVtB5SYSg87VPWxrGORUkElfS3+G+nd
-dt3ZPh3enVCqsTg4MQGU/F7Yzxo7jP1EsLk2KiCb1wGH6A5nVcfuzb8K10p0wyRT
-N8L7hTTuO/tDYYTlvzcEMlghMM/IefcUNCXXoDkdHAkSH8qwXv3CYXQU8ZCRLRBm
-pw==
+		// a private key on the curve secp256k1, which is neither an RSA key nor on a curve of KECKey
+		constexpr KStringView sSecp256k1 = R"(-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgaIQNz8fkwy2axi07w+Pb
+psjV9qo2fg9LuXygTpQjOnmhRANCAATbMTrXjjK0E05DdMXOsn7ZsCYAr0mT/yHR
+li2fkQbpC8XtJUDOahJeLv2WMqVHB9mdGm9WJKlamMdtMjPwcbo8
 -----END PRIVATE KEY-----
 )";
 
-		CHECK_FALSE ( Key.CreateFromPEM(sP521) );
+		CHECK_FALSE ( Key.CreateFromPEM(sSecp256k1) );
 		CHECK       ( Key.empty() );
 
 		CHECK_FALSE ( Key.CreateFromPEM("no key") );

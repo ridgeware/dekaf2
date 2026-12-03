@@ -65,11 +65,11 @@ DEKAF2_NAMESPACE_BEGIN
 namespace {
 
 // bytes of a coordinate on the largest curve, and of its uncompressed point
-constexpr std::size_t MaxCoordinateSize = 48;
+constexpr std::size_t MaxCoordinateSize = 66;
 constexpr std::size_t MaxPointSize      = 1 + 2 * MaxCoordinateSize;
 
 // all values of KECKey::Curve
-constexpr std::array<KECKey::Curve, 2> AllCurves {{ KECKey::Curve::P256, KECKey::Curve::P384 }};
+constexpr std::array<KECKey::Curve, 3> AllCurves {{ KECKey::Curve::P256, KECKey::Curve::P384, KECKey::Curve::P521 }};
 
 //---------------------------------------------------------------------------
 struct CurveInfo
@@ -91,6 +91,10 @@ CurveInfo GetCurveInfo(KECKey::Curve curve)
 	{
 		case KECKey::Curve::P384:
 			return { NID_secp384r1, "secp384r1", "P-384", "ES384", 48 };
+
+		case KECKey::Curve::P521:
+			// 521 bits, not 512: the numbers have 66 bytes, and the first one holds one bit
+			return { NID_secp521r1, "secp521r1", "P-521", "ES512", 66 };
 
 		case KECKey::Curve::P256:
 			break;
@@ -215,7 +219,7 @@ bool KECKey::SetCurveFromKey()
 
 	clear();
 
-	return SetError("key is no EC key on the curve P-256 or P-384");
+	return SetError("key is no EC key on the curve P-256, P-384 or P-521");
 
 } // SetCurveFromKey
 
@@ -625,7 +629,7 @@ bool KECKey::CreateFromJWK(const KJSON& jJWK)
 
 	if (kjson::GetStringRef(jJWK, "kty") != "EC" || !FindCurveByName(kjson::GetStringRef(jJWK, "crv"), curve))
 	{
-		return SetError("JWK is not an EC key on the curve P-256 or P-384");
+		return SetError("JWK is not an EC key on the curve P-256, P-384 or P-521");
 	}
 
 	auto Info = GetCurveInfo(curve);

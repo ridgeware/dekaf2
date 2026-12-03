@@ -219,7 +219,8 @@ private:
 		ResponseHeader,    ///< %{name}o
 		Environment,       ///< %{name}e
 		Cookie,            ///< %{name}C
-		TraceID            ///< %L (the request log id of Apache), the trace id of the request
+		TraceID,           ///< %L (the request log id of Apache), the trace id of the request
+		TLSGroup           ///< %{tls_group}x, the key exchange group of the TLS handshake
 	};
 
 	/// one field of the PARSED format

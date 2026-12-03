@@ -2,12 +2,20 @@
 
 #include <dekaf2/http/server/khttplog.h>
 #include <dekaf2/rest/framework/krestserver.h>
+#include <dekaf2/rest/framework/krest.h>
+#include <dekaf2/net/tls/ktlsstream.h>
+#include <dekaf2/net/tls/ktlscontext.h>
+#include <dekaf2/net/util/kstreamoptions.h>
+#include <dekaf2/crypto/rsa/krsacert.h>
+#include <dekaf2/crypto/rsa/krsakey.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
 #include <dekaf2/io/streams/kstringstream.h>
 #include <dekaf2/io/readwrite/kreader.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/time/duration/kduration.h>
+
+#include <openssl/opensslv.h>
 
 using namespace dekaf2;
 
@@ -290,6 +298,70 @@ TEST_CASE("KHTTPLog CPU time")
 	CHECK ( Fields[0].UInt64() <= iUsed );
 	CHECK ( Fields[1].UInt64() >= iWorkMicroSeconds / 1000 );
 	CHECK ( Fields[1].UInt64() <= iUsed / 1000 );
+}
+
+TEST_CASE("KHTTPLog TLS group")
+{
+	// the loggers write in a background thread, and must outlive their last line
+	KRESTServer::Options Plain;
+	KREST::Options       TLS;
+
+	auto sPlainLog = kFormat("{}/httplog-plain.log", TempDir.Name());
+	auto sTLSLog   = kFormat("{}/httplog-tls.log"  , TempDir.Name());
+
+	REQUIRE ( Plain.Logger.Open(KHTTPLog::LOG_FORMAT::PARSED, sPlainLog, "%s|%{tls_group}x") );
+	REQUIRE ( TLS.Logger.Open(KHTTPLog::LOG_FORMAT::PARSED, sTLSLog, "%s|%{tls_group}x") );
+
+	// a request without a TLS connection has no group
+	KString sResponse;
+	CHECK ( LogRequest(Plain, sPlainLog, sResponse) == "200|-\n" );
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+	KRSAKey  Key(2048);
+	KRSACert Cert;
+	REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
+
+	KRESTRoutes Routes;
+	Routes.AddRoute({ KHTTPMethod::GET, false, "/group", [](KRESTServer& http)
+	{
+		http.json.tx["response"] = "hello";
+	}});
+
+	TLS.Type                 = KREST::HTTP;
+	TLS.iPort                = 0;
+	TLS.sBindAddress         = "127.0.0.1";
+	TLS.Timeout              = chrono::seconds(2);
+	TLS.bBlocking            = false;
+	TLS.bCreateEphemeralCert = false;
+	TLS.bPEMsAreFilenames    = false;
+	TLS.sCert                = Cert.GetPEM();
+	TLS.sKey                 = Key.GetPEM(true);
+
+	KREST Server;
+	REQUIRE ( Server.Execute(TLS, Routes) );
+
+	// the client offers one group only, which the log line of its request names
+	KTLSContext Client(false);
+	REQUIRE ( Client.SetGroups("secp384r1") == true );
+
+	KTLSStream Stream(Client, chrono::seconds(2));
+	REQUIRE ( Stream.Connect(KTCPEndPoint(kFormat("127.0.0.1:{}", Server.GetPort())), KStreamOptions(chrono::seconds(2))) == true );
+
+	Stream.Write("GET /group HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").Flush();
+	Stream.ReadRemaining(sResponse);
+
+	// the log line is written by a background thread
+	KString   sLine;
+	KStopTime Timeout;
+
+	while (!sLine.ends_with('\n') && Timeout.elapsed() < chrono::seconds(5))
+	{
+		kSleep(chrono::milliseconds(1));
+		sLine = kReadAll(sTLSLog);
+	}
+
+	CHECK ( sLine == "200|secp384r1\n" );
+#endif
 }
 
 TEST_CASE("KHTTPLogParser")

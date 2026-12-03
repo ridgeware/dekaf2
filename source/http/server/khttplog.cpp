@@ -44,6 +44,7 @@
 #include <dekaf2/io/readwrite/kwriter.h>
 #include <dekaf2/data/json/kjson.h>
 #include <dekaf2/rest/framework/krestserver.h>
+#include <dekaf2/net/util/kiostreamsocket.h>
 #include <dekaf2/crypto/encoding/kencode.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/system/os/ksystem.h>
@@ -618,6 +619,18 @@ void KHTTPLog::CompileFormat(KStringView sFormat)
 						}
 						break;
 
+					case 'x': // values of the TLS connection
+						if (sVariable == "tls_group")
+						{
+							Add(TLSGroup);
+						}
+						else
+						{
+							kDebug(1, "bad variable '{{{}}}{}'", sVariable, ch);
+							Add(Empty);
+						}
+						break;
+
 					case 't': // time in various formats
 					case 'n': // other module
 					default:  // not supported
@@ -794,6 +807,11 @@ void KHTTPLog::WriteParsedAccessLog(const KRESTServer& HTTP) const
 
 			case TraceID:
 				Log.Write(HTTP.GetTraceContext().GetTraceID());
+				break;
+
+			case TLSGroup:
+				// no stream socket without a network connection, and no group without TLS
+				Log.Write(HTTP.GetStreamSocket() ? HTTP.GetStreamSocket()->GetTLSGroup() : KStringView{});
 				break;
 		}
 	}

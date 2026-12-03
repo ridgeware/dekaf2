@@ -2,8 +2,12 @@
 
 #include <dekaf2/crypto/rsa/krsacert.h>
 #include <dekaf2/crypto/rsa/krsakey.h>
+#include <dekaf2/crypto/ec/keckey.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/time/duration/kduration.h>
+#include <openssl/evp.h>
+#include <openssl/objects.h>
+#include <openssl/x509.h>
 
 using namespace dekaf2;
 
@@ -144,5 +148,58 @@ TEST_CASE("KRSACert")
 		CHECK ( Cert2.CheckCountryCode("DE") == true );
 		CHECK ( Cert2.CheckOrganization("MyOrg") == true );
 		CHECK ( Cert2.IsValidNow() == true );
+	}
+
+	SECTION("a cert for an EC key")
+	{
+		// a key on P-256 signs with SHA-256, a key on P-384 with SHA-384
+		auto CheckCert = [](KECKey::Curve Curve, int iKeyBits, int iSignatureNID)
+		{
+			KECKey Key(Curve);
+			REQUIRE ( Key.empty() == false );
+
+			KRSACert Cert(Key, "localhost", "US", "TestOrg");
+			REQUIRE ( Cert.empty() == false );
+			CHECK   ( Cert.IsValidNow()                 == true );
+			CHECK   ( Cert.CheckDomain("localhost")     == true );
+			CHECK   ( Cert.CheckOrganization("TestOrg") == true );
+
+			auto* PubKey = ::X509_get_pubkey(Cert.GetCert());
+			REQUIRE ( PubKey != nullptr );
+			CHECK   ( ::EVP_PKEY_base_id(PubKey) == EVP_PKEY_EC );
+			CHECK   ( ::EVP_PKEY_bits(PubKey)    == iKeyBits    );
+			::EVP_PKEY_free(PubKey);
+
+			CHECK ( ::X509_get_signature_nid(Cert.GetCert())        == iSignatureNID );
+			CHECK ( ::X509_verify(Cert.GetCert(), Key.GetEVPPKey()) == 1             );
+
+			// signing again, as after AddExtension(), keeps the digest
+			CHECK ( Cert.Sign(Key)                                  == true          );
+			CHECK ( ::X509_get_signature_nid(Cert.GetCert())        == iSignatureNID );
+			CHECK ( ::X509_verify(Cert.GetCert(), Key.GetEVPPKey()) == 1             );
+
+			// the cert of another key does not verify with this key
+			KECKey   Other(Curve);
+			KRSACert OtherCert(Other, "localhost", "US");
+			REQUIRE ( OtherCert.empty() == false );
+			CHECK   ( ::X509_verify(OtherCert.GetCert(), Key.GetEVPPKey()) != 1 );
+
+			// the PEM of the cert loads again
+			KRSACert Loaded(Cert.GetPEM());
+			REQUIRE ( Loaded.empty() == false );
+			CHECK   ( Loaded.CheckDomain("localhost") == true );
+		};
+
+		CheckCert(KECKey::Curve::P256, 256, NID_ecdsa_with_SHA256);
+		CheckCert(KECKey::Curve::P384, 384, NID_ecdsa_with_SHA384);
+	}
+
+	SECTION("a cert for an EC key that is not set")
+	{
+		KECKey   Key;
+		KRSACert Cert(Key, "localhost", "US");
+		CHECK ( Cert.empty()    == true  );
+		CHECK ( Cert.HasError() == true  );
+		CHECK ( Cert.Sign(Key)  == false );
 	}
 }

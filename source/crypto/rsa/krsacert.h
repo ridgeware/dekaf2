@@ -48,6 +48,7 @@
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/core/errors/kerror.h>
 #include <dekaf2/crypto/rsa/krsakey.h>
+#include <dekaf2/crypto/ec/keckey.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/time/duration/kduration.h>
 #include <vector>
@@ -60,7 +61,7 @@ DEKAF2_NAMESPACE_BEGIN
 /// @{
 
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// RSA key class to create an x509 cert signed by a KRSAKey
+/// RSA key class to create an x509 cert signed by a KRSAKey or a KECKey
 class DEKAF2_PUBLIC KRSACert : public KErrorBase
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
@@ -83,6 +84,28 @@ public:
 	KRSACert
 	(
 		const KRSAKey& Key,
+		KStringView    sDomain,
+		KStringView    sCountryCode,
+		KStringView    sOrganization = "",
+		KStringView    sSANs         = "",
+		KDuration      ValidFor      = chrono::years(1),
+		KUnixTime      ValidFrom     = KUnixTime()
+	)
+	{
+		Create(Key, sDomain, sCountryCode, sOrganization, sSANs, ValidFor, ValidFrom);
+	}
+
+	/// construct with a new cert for an EC key
+	/// @param Key a KECKey used for signing
+	/// @param sDomain the domain validated by the cert
+	/// @param sCountryCode a 2-letter country code
+	/// @param sOrganization an organization name, company name, default empty
+	/// @param sSANs a pre-formatted X509v3 Subject Alternative Name string (e.g. "DNS:localhost,IP:127.0.0.1"), default empty (derived from sDomain)
+	/// @param ValidFor a duration for the cert's validity, default 1 year
+	/// @param ValidFrom the start time for the cert's validity, default now
+	KRSACert
+	(
+		const KECKey&  Key,
 		KStringView    sDomain,
 		KStringView    sCountryCode,
 		KStringView    sOrganization = "",
@@ -138,6 +161,25 @@ public:
 		KDuration      ValidFor      = chrono::years(1),
 		KUnixTime      ValidFrom     = KUnixTime()
 	);
+	/// create a new cert for an EC key
+	/// @param Key a KECKey used for signing
+	/// @param sDomain the domain validated by the cert
+	/// @param sCountryCode a 2-letter country code
+	/// @param sOrganization an organization name, company name, default empty
+	/// @param sSANs a pre-formatted X509v3 Subject Alternative Name string (e.g. "DNS:localhost,IP:127.0.0.1"), default empty (derived from sDomain)
+	/// @param ValidFor a duration for the cert's validity, default 1 year
+	/// @param ValidFrom the start time for the cert's validity, default now
+	/// @returns false on error, true otherwise
+	bool Create
+	(
+		const KECKey&  Key,
+		KStringView    sDomain,
+		KStringView    sCountryCode,
+		KStringView    sOrganization = "",
+		KStringView    sSANs         = "",
+		KDuration      ValidFor      = chrono::years(1),
+		KUnixTime      ValidFrom     = KUnixTime()
+	);
 	/// get the cert from a PEM string
 	bool Create(KStringView sPEMCert);
 
@@ -150,6 +192,9 @@ public:
 	/// sign the cert with the given key, e.g. after AddExtension(). Uses SHA-256,
 	/// like Create() - the one signature algorithm every external parser verifies
 	bool Sign(const KRSAKey& Key);
+	/// sign the cert with the given EC key, e.g. after AddExtension(). Uses SHA-256
+	/// for a key on P-256 and SHA-384 for a key on P-384, like Create()
+	bool Sign(const KECKey& Key);
 
 	/// get the cert, may return nullptr in case of error or default construction
 	x509_st* GetCert() const;
@@ -255,6 +300,20 @@ public:
 //------
 private:
 //------
+
+	DEKAF2_PRIVATE
+	bool Create
+	(
+		evp_pkey_st*   pKey,
+		KStringView    sDomain,
+		KStringView    sCountryCode,
+		KStringView    sOrganization,
+		KStringView    sSANs,
+		KDuration      ValidFor,
+		KUnixTime      ValidFrom
+	);
+	DEKAF2_PRIVATE
+	bool Sign(evp_pkey_st* pKey);
 
 	bool CheckByNID(KStringViewZ sCheckMe, int nid) const;
 

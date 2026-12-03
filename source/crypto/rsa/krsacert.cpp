@@ -151,6 +151,23 @@ KUnixTime from_ASN1_time(const ASN1_TIME* asn1_time)
 
 #endif
 
+//---------------------------------------------------------------------------
+// The digest for the signature of a cert. SHA-256, not SHA3: browsers
+// (BoringSSL, WebKit, NSS) cannot verify RSA-SHA3 signatures - Chrome
+// answers such a cert with the non-bypassable ERR_CERT_INVALID.
+// An EC key on a larger curve than P-256 signs with SHA-384.
+const EVP_MD* SignatureDigest(EVP_PKEY* pKey)
+//---------------------------------------------------------------------------
+{
+	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC && ::EVP_PKEY_bits(pKey) > 256)
+	{
+		return ::EVP_sha384();
+	}
+
+	return ::EVP_sha256();
+
+} // SignatureDigest
+
 } // end of anonymous namespace
 
 //---------------------------------------------------------------------------
@@ -205,9 +222,43 @@ bool KRSACert::Create
 )
 //---------------------------------------------------------------------------
 {
+	return Create(Key.GetEVPPKey(), sDomain, sCountryCode, sOrganization, sSANs, ValidFor, ValidFrom);
+
+} // Create
+
+//---------------------------------------------------------------------------
+bool KRSACert::Create
+(
+	const KECKey&  Key,
+	KStringView    sDomain,
+	KStringView    sCountryCode,
+	KStringView    sOrganization,
+	KStringView    sSANs,
+	KDuration      ValidFor,
+	KUnixTime      ValidFrom
+)
+//---------------------------------------------------------------------------
+{
+	return Create(Key.GetEVPPKey(), sDomain, sCountryCode, sOrganization, sSANs, ValidFor, ValidFrom);
+
+} // Create
+
+//---------------------------------------------------------------------------
+bool KRSACert::Create
+(
+	evp_pkey_st*   pKey,
+	KStringView    sDomain,
+	KStringView    sCountryCode,
+	KStringView    sOrganization,
+	KStringView    sSANs,
+	KDuration      ValidFor,
+	KUnixTime      ValidFrom
+)
+//---------------------------------------------------------------------------
+{
 	clear();
 
-	if (Key.GetEVPPKey() == nullptr)
+	if (pKey == nullptr)
 	{
 		return SetError("no key");
 	}
@@ -271,7 +322,7 @@ bool KRSACert::Create
 	}
 
 	// public key for cert
-	if (!::X509_set_pubkey(m_X509Cert, Key.GetEVPPKey()))
+	if (!::X509_set_pubkey(m_X509Cert, pKey))
 	{
 		return SetError(KDigest::GetOpenSSLError("error setting public key"));
 	}
@@ -355,10 +406,8 @@ bool KRSACert::Create
 		::X509_EXTENSION_free(ext);
 	}
 
-	// sign the certificate with the private key. SHA-256, not SHA3: browsers
-	// (BoringSSL, WebKit, NSS) cannot verify RSA-SHA3 signatures - Chrome
-	// answers such a cert with the non-bypassable ERR_CERT_INVALID
-	if (!::X509_sign(m_X509Cert, Key.GetEVPPKey(), ::EVP_sha256()))
+	// sign the certificate with the private key
+	if (!::X509_sign(m_X509Cert, pKey, SignatureDigest(pKey)))
 	{
 		return SetError(KDigest::GetOpenSSLError("error signing cert"));
 	}
@@ -410,17 +459,33 @@ bool KRSACert::AddExtension(KStringViewZ sOID, KStringView sDER, bool bCritical)
 bool KRSACert::Sign(const KRSAKey& Key)
 //---------------------------------------------------------------------------
 {
+	return Sign(Key.GetEVPPKey());
+
+} // Sign
+
+//---------------------------------------------------------------------------
+bool KRSACert::Sign(const KECKey& Key)
+//---------------------------------------------------------------------------
+{
+	return Sign(Key.GetEVPPKey());
+
+} // Sign
+
+//---------------------------------------------------------------------------
+bool KRSACert::Sign(evp_pkey_st* pKey)
+//---------------------------------------------------------------------------
+{
 	if (!m_X509Cert)
 	{
 		return SetError("no cert");
 	}
 
-	if (Key.GetEVPPKey() == nullptr)
+	if (pKey == nullptr)
 	{
 		return SetError("no key");
 	}
 
-	if (!::X509_sign(m_X509Cert, Key.GetEVPPKey(), ::EVP_sha256()))
+	if (!::X509_sign(m_X509Cert, pKey, SignatureDigest(pKey)))
 	{
 		return SetError(KDigest::GetOpenSSLError("error signing cert"));
 	}

@@ -327,7 +327,12 @@ TEST_CASE("KAcmeManager_ACME")
 #endif
 }
 
-TEST_CASE("KAcmeClient_EC")
+namespace {
+
+//-----------------------------------------------------------------------------
+// order with EC account and certificate keys on the given curve
+void OrderWithECKeys(KECKey::Curve curve)
+//-----------------------------------------------------------------------------
 {
 #if !DEKAF2_SMOKETEST_HAS_TLS_ALPN
 
@@ -346,11 +351,12 @@ TEST_CASE("KAcmeClient_EC")
 	KTCPServer Server(Env.iPort, true, 10, false);
 	REQUIRE ( Server.Start(chrono::seconds(15), false) == true );
 
-	// order with P-256 account and certificate keys (ES256 JWS)
+	// P-256 keys sign the JWS with ES256, P-384 keys with ES384
 	KAcmeClient::Options Options;
 	Options.sDirectoryURL = Env.sDirectory;
 	Options.bVerifyTLS    = Env.bVerify;
 	Options.Keys          = KAcmeClient::KeyType::EC;
+	Options.Curve         = curve;
 
 	KAcmeClient Acme(std::move(Options));
 	REQUIRE ( Acme.AttachTo(*Server.GetTLSContext()) == true );
@@ -361,24 +367,43 @@ TEST_CASE("KAcmeClient_EC")
 	REQUIRE ( Acme.HasError() == false );
 	REQUIRE ( Cert.IsValid()  == true  );
 
-	// the issued cert carries an EC public key
+	// the issued cert carries an EC public key on the curve
 	KRSACert Leaf(Cert.sCertPEM);
 	REQUIRE ( Leaf.empty() == false );
 
 	auto* PubKey = ::X509_get_pubkey(Leaf.GetCert());
 	REQUIRE ( PubKey != nullptr );
 	CHECK   ( ::EVP_PKEY_base_id(PubKey) == EVP_PKEY_EC );
+	CHECK   ( ::EVP_PKEY_bits(PubKey)    == (curve == KECKey::Curve::P384 ? 384 : 256) );
 	::EVP_PKEY_free(PubKey);
 
-	// both keys load as P-256 keys, and the cert serves from the TLS context
-	CHECK ( KECKey(KStringView(Cert.sKeyPEM)).empty()        == false );
-	CHECK ( KECKey(KStringView(Cert.sAccountKeyPEM)).empty() == false );
+	// both keys load as keys on the curve, and the cert serves from the TLS context
+	KECKey CertKey   { KStringView(Cert.sKeyPEM)        };
+	KECKey AccountKey{ KStringView(Cert.sAccountKeyPEM) };
+
+	CHECK ( CertKey.empty()       == false );
+	CHECK ( CertKey.GetCurve()    == curve );
+	CHECK ( AccountKey.empty()    == false );
+	CHECK ( AccountKey.GetCurve() == curve );
 
 	REQUIRE ( Server.GetTLSContext()->SetTLSCertificates(Cert.sCertPEM, Cert.sKeyPEM) == true );
 
 	Server.Stop();
 
 #endif
+
+} // OrderWithECKeys
+
+} // end of anonymous namespace
+
+TEST_CASE("KAcmeClient_EC")
+{
+	OrderWithECKeys(KECKey::Curve::P256);
+}
+
+TEST_CASE("KAcmeClient_EC_P384")
+{
+	OrderWithECKeys(KECKey::Curve::P384);
 }
 
 TEST_CASE("KAcmeClient_HTTP01")

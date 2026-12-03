@@ -151,8 +151,9 @@ KString KAcmeClient::JWKThumbprint(const KECKey& Key)
 		return {};
 	}
 
-	auto sCanonical = kFormat(R"({{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}})",
-	                          jJWK["x"].String(), jJWK["y"].String());
+	// the thumbprint is a SHA-256 for every curve (RFC 8555 section 8.1)
+	auto sCanonical = kFormat(R"({{"crv":"{}","kty":"EC","x":"{}","y":"{}"}})",
+	                          jJWK["crv"].String(), jJWK["x"].String(), jJWK["y"].String());
 
 	return KBase64Url::Encode(KSHA256(sCanonical).Digest());
 
@@ -182,7 +183,7 @@ KString KAcmeClient::SignJWS(const KRSAKey& Key, KJSON jProtected, KStringView s
 KString KAcmeClient::SignJWS(const KECKey& Key, KJSON jProtected, KStringView sPayload)
 //-----------------------------------------------------------------------------
 {
-	auto sInput = BuildSigningInput(jProtected, "ES256", sPayload);
+	auto sInput = BuildSigningInput(jProtected, Key.GetJWSAlgorithm(), sPayload);
 
 	KECSign Signer;
 
@@ -260,7 +261,7 @@ bool KAcmeClient::LoadOrCreateAccountKey()
 	else if (m_Options.Keys == KeyType::EC)
 	{
 		m_bAccountIsEC = true;
-		m_AccountKeyEC = KECKey(true);
+		m_AccountKeyEC = KECKey(m_Options.Curve);
 
 		if (m_AccountKeyEC.empty())
 		{
@@ -855,7 +856,7 @@ KAcmeClient::Certificate KAcmeClient::OrderCertificate(const std::vector<KString
 
 	if (m_Options.Keys == KeyType::EC)
 	{
-		KECKey CertKey(true);
+		KECKey CertKey(m_Options.Curve);
 		Csr.Create(CertKey, Domains);
 		sCertKeyPEM = CertKey.GetPEM(true);
 	}

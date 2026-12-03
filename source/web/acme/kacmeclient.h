@@ -95,7 +95,7 @@ public:
 	enum class KeyType
 	{
 		RSA,       ///< RSA keys (iKeyLength bits), JWS with RS256
-		EC         ///< P-256 keys, JWS with ES256 - smaller certs, faster handshakes
+		EC         ///< EC keys (on Curve), JWS with ES256 or ES384 - smaller certs, faster handshakes
 	};
 
 	struct Options
@@ -116,6 +116,9 @@ public:
 		KeyType   Keys           { KeyType::RSA         };
 		/// key length for newly created account and certificate keys
 		uint16_t  iKeyLength     { 2048               };
+		/// the curve for newly created EC account and certificate keys, default P-256.
+		/// A stored account key keeps the curve it was created with.
+		KECKey::Curve Curve      { KECKey::Curve::P256 };
 		/// interval between status polls
 		KDuration PollInterval   { chrono::seconds(2) };
 		/// maximum wait for a single authorization or order to complete
@@ -191,7 +194,7 @@ public:
 	/// RFC 7638 thumbprint of an RSA key's public JWK (SHA-256, base64url)
 	static KString JWKThumbprint(const KRSAKey& Key);
 
-	/// RFC 7638 thumbprint of a P-256 key's public JWK (SHA-256, base64url)
+	/// RFC 7638 thumbprint of an EC key's public JWK (SHA-256, base64url)
 	static KString JWKThumbprint(const KECKey& Key);
 
 	/// sign a JWS in flattened JSON serialization with RS256
@@ -200,7 +203,8 @@ public:
 	/// @param sPayload the payload, may be empty (POST-as-GET)
 	static KString SignJWS(const KRSAKey& Key, KJSON jProtected, KStringView sPayload);
 
-	/// sign a JWS in flattened JSON serialization with ES256
+	/// sign a JWS in flattened JSON serialization with ES256 or ES384, as the
+	/// curve of the key has it
 	static KString SignJWS(const KECKey& Key, KJSON jProtected, KStringView sPayload);
 
 	/// create a server TLS context carrying a tls-alpn-01 challenge certificate

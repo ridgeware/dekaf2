@@ -276,6 +276,44 @@ TEST_CASE("KAcmeClient")
 		                        sSignature) == true );
 	}
 
+	SECTION("ECAccountKeys on P-384")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		REQUIRE ( Key.empty() == false );
+
+		// an ES384 JWS verifies over protected.payload
+		auto sJWS = KAcmeClient::SignJWS(Key, KJSON { { "nonce", "abc" } }, R"({"foo":"bar"})");
+
+		KJSON jJWS;
+		KString sError;
+		REQUIRE ( kjson::Parse(jJWS, sJWS, sError) == true );
+
+		KJSON jProtected;
+		REQUIRE ( kjson::Parse(jProtected, KBase64Url::Decode(jJWS["protected"].String()), sError) == true );
+		CHECK   ( jProtected["alg"] == "ES384" );
+
+		auto sSignature = KBase64Url::Decode(jJWS["signature"].String());
+		CHECK ( sSignature.size() == 96 ); // raw r||s
+
+		KECVerify Verifier;
+		CHECK ( Verifier.Verify(Key,
+		                        kFormat("{}.{}", jJWS["protected"].String(), jJWS["payload"].String()),
+		                        sSignature) == true );
+
+		// the thumbprint of the P-384 key of RFC 6979 Appendix A.2.6. It was
+		// computed apart from dekaf2, as the SHA-256 of
+		// {"crv":"P-384","kty":"EC","x":"..","y":".."}
+		KECKey Known;
+		REQUIRE ( Known.CreateFromJWK(KJSON {
+			{ "kty", "EC"    },
+			{ "crv", "P-384" },
+			{ "x"  , "7DpOQVtOGaRWhhgCn0J_pdqai8SukuAuBqrlKGswDGTe-PDqkFWGYGSiVFFUgLwT" },
+			{ "y"  , "gBXZty19VyROqO-awMYhiWcIpZNn-d-59UyoSz8cnbEoiyMcOuDU_nNE_SUzJkcg" }
+		}) == true );
+
+		CHECK ( KAcmeClient::JWKThumbprint(Known) == "l2tfkSzhekdOr24I18E1O_-49AlK14MTo7OxJMS7-HI" );
+	}
+
 	SECTION("ARICertID")
 	{
 		KRSAKey  Key(2048);

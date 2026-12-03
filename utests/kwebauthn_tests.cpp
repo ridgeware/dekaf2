@@ -43,10 +43,14 @@ KWebAuthn::Config ExampleConfig()
 }
 
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// an authenticator with one credential of the algorithm ES256
+/// an authenticator with one credential of the algorithm ES256, or of the
+/// algorithm of another curve
 struct Authenticator
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 {
+	Authenticator() = default;
+	Authenticator(KECKey::Curve Curve) : Key(Curve) {}
+
 	KECKey  Key           { true };
 	KString sCredentialID = kGetRandom(16);
 	KString sAAGUID       = KString(16, '\x11');
@@ -55,13 +59,34 @@ struct Authenticator
 	KCBOR CoseKey() const
 	{
 		auto sPoint = Key.GetPublicKeyRaw();
+		auto iSize  = (sPoint.size() - 1) / 2;
+
+		// the numbers that COSE has for the algorithm and for its curve
+		int64_t iAlgorithm = -7;
+		int64_t iCurve     = 1;
+
+		switch (Key.GetCurve())
+		{
+			case KECKey::Curve::P256:
+				break;
+
+			case KECKey::Curve::P384:
+				iAlgorithm = -35;
+				iCurve     = 2;
+				break;
+
+			case KECKey::Curve::P521:
+				iAlgorithm = -36;
+				iCurve     = 3;
+				break;
+		}
 
 		return KCBOR::Map()
 			.Add( 1, 2)
-			.Add( 3, -7)
-			.Add(-1, 1)
-			.Add(-2, KCBOR::Bytes(sPoint.Mid(1, 32)))
-			.Add(-3, KCBOR::Bytes(sPoint.Mid(33, 32)));
+			.Add( 3, iAlgorithm)
+			.Add(-1, iCurve)
+			.Add(-2, KCBOR::Bytes(sPoint.Mid(1, iSize)))
+			.Add(-3, KCBOR::Bytes(sPoint.Mid(1 + iSize, iSize)));
 	}
 };
 
@@ -507,7 +532,7 @@ const std::vector<Vector>& Vectors()
 			"99c55bfb1477b29d900a49a64018314f9bfccda163"
 		},
 		{
-			"packed.ES384", "packed", false,
+			"packed.ES384", "packed", true,
 			// the credential ID
 			"953ae2dd9f28b1a1d5802c83e1f65833bb9769a08de82d812bc27c13fc6f06a9",
 			// registration: challenge, client data, attestation object
@@ -542,6 +567,56 @@ const std::vector<Vector>& Vectors()
 			"3065023100e4efbb46745ed00e67c4d51ab2bacab2af62ffa8b7c5fecec6d7d9bf2582275034a713a3dd731685eee81adfaf"
 			"6aa63f0230161655353f07e018a3c2539f8de7c8c4cf88d4c32d2be29fe4e76fa096ecc9458bbfe0895d57129ab324130e6f"
 			"0692db"
+		},
+		{
+			"packed.ES512", "packed", true,
+			// the credential ID
+			"d17d5af7e3f37c56622a67c8462c9e1c6336dfccb8b61d359dc47378dba58ce4",
+			// registration: challenge, client data, attestation object
+			"4ee220cd92b07e11451cb4c201c5755bd879848e492a9b12d79135c62764dc2fd28ead4808cafe5ad1de8fa9e08d4a8eeafe"
+			"a4dfb333877b02bc503f475d3b0c1394a7683baaf4f2477829f7b8cf750948985558748c073068396fcfdcd3f245bf2038e6"
+			"bb38d7532768aad13be8c118f727722e7426139041e9caca503884c5",
+			"7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a22547549677a5a4b77666846"
+			"46484c544341635631573968356849354a4b707353313545317869646b33435f536a713149434d722d577448656a366e676a"
+			"55714f3676366b33374d7a683373437646415f5231303744424f5570326737717654795233677039376a5064516c496d4656"
+			"59644977484d47673562385f63305f4a46767941343572733431314d6e614b72524f2d6a424750636e636935304a684f5151"
+			"656e4b796c4134684d55222c226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f"
+			"726967696e223a66616c73652c22657874726144617461223a22636c69656e74446174614a534f4e206d6179206265206578"
+			"74656e6465642077697468206164646974696f6e616c206669656c647320696e20746865206675747572652c207375636820"
+			"617320746869733a206f3371566a4f4c327454576d3447786b7a495f516767227d",
+			"a363666d74667061636b65646761747453746d74a363616c67266373696758473045022100ce158f6c04aa5c14c0dd3e1103"
+			"cf93664896fb5c337a66dbd7dba31546ff0d41022071cbcd0d3b8e218a6d05374e0ef8031329d25059002ac1603d02d5fd8a"
+			"0a29cb637835638159022730820223308201c8a0030201020211008a128b7ebe52b993835779e6d9b81355300a06082a8648"
+			"ce3d0403023062311e301c06035504030c15576562417574686e207465737420766563746f7273310c300a060355040a0c03"
+			"57334331253023060355040b0c1c41757468656e74696361746f72204174746573746174696f6e204341310b300906035504"
+			"06130241413020170d3234303130313030303030305a180f33303234303130313030303030305a305f311e301c0603550403"
+			"0c15576562417574686e207465737420766563746f7273310c300a060355040a0c0357334331223020060355040b0c194175"
+			"7468656e74696361746f72204174746573746174696f6e310b30090603550406130241413059301306072a8648ce3d020106"
+			"082a8648ce3d03010703420004940b68885291536e2f7c60c05acfb252e7eebcf4304425dd93ab7b1962f20492bf18dc0f12"
+			"862599e81fb764ac92151f9a78fcbb35d7a26c8c52949b18133c06a360305e300c0603551d130101ff04023000300e060355"
+			"1d0f0101ff040403020780301d0603551d0e041604143ffad863abcd3dc5717b8a252189f41af97e7f31301f0603551d2304"
+			"183016801445aff715b0dd786741fee996ebc16547a3931b1e300a06082a8648ce3d0403020349003046022100832c8b64c4"
+			"f0188bd32e1bec63e13301cdc03165d3ef840d1f3dabb9a5719f83022100add57a9d5bedec98f29222dfc97ea795d055ee13"
+			"a02a153d02be9ce00aedeb9168617574684461746158e9bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f0"
+			"1452b2e4b54d0000000039d8ce6a3cf61025775083a738e5c2540020d17d5af7e3f37c56622a67c8462c9e1c6336dfccb8b6"
+			"1d359dc47378dba58ce4a5010203382320032158420083240a2c3ad21a3dc0a6daa3d8bc05a46d7cd9825ba010ae2a22686c"
+			"2d6d663d7d5f678987fb1e767542e63dc197ae915e25f8ee284651af29066910a2cc083f50225842017337df47ab5cce5d71"
+			"6ef8caffa97a3012689b1f326ea6c43a1ba9596c72f71f0122390143552b42be772b4c35ffb961220c743b486a601ea4cb6d"
+			"5412f5b078d3",
+			// authentication: challenge, authenticator data, client data, signature
+			"08d3190c6dcb3d4f0cb659a0333bf5ea124ddf36a0cd33d5204b0d7a22a8cc26f2e4f169d200285c77b3fb22e0f1c7f49a87"
+			"d4be2d25e92d797808ddaaa9b5715efd3a6ada9339d3052a687dbc5d2f8c871b0451e0691f57ad138541b7b72e7aa8933729"
+			"ec1c664bf2e4dedae1616d08ecefa80a2a53b103663ce5a881048829",
+			"bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b51900000000",
+			"7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22434e4d5a4447334c5055384d746c"
+			"6d674d7a763136684a4e337a61677a5450564945734e65694b6f7a436279355046703067416f5848657a2d794c6738636630"
+			"6d6f66557669306c3653313565416a6471716d31635637394f6d72616b7a6e544253706f666278644c347948477752523447"
+			"6b66563630546855473374793536714a4d334b6577635a6b7679354e376134574674434f7a7671416f71553745445a6a7a6c"
+			"7149454569436b222c226f726967696e223a2268747470733a2f2f6578616d706c652e6f7267222c2263726f73734f726967"
+			"696e223a66616c73657d",
+			"3081870242009bda02fe384e77bcb9fb42b07c395b7a53ec9d9616dd0308ab8495c2141c8364c7d16e212a4a4fb8e3987ff6"
+			"c99eafd64d8484fd28c3fc7968f658a9033d1bb1b802416383e9f3ee20c691b66620299fef36bea2df4d39c92b2ead92f58e"
+			"7b79ab0d9864d2ebf3b0dcc66ea13234492ccee6e9d421db43c959bcb94c162dc9494136c9f6"
 		},
 		{
 			"packed.RS256", "packed", true,
@@ -719,11 +794,17 @@ TEST_CASE("KWebAuthn")
 {
 	SECTION("test vectors of the WebAuthn specification")
 	{
-		// some of the vectors come from a frame of another origin, and some
-		// from an authenticator that did not verify the user
+		// some of the vectors come from a frame of another origin, some from an
+		// authenticator that did not verify the user, and two have an algorithm
+		// that is not among the default ones
 		auto Config = ExampleConfig();
 		Config.TopOrigins   = { "https://example.com" };
 		Config.Verification = KWebAuthn::UserVerification::Preferred;
+		Config.Algorithms   =
+		{
+			KWebAuthn::Algorithm::ES256, KWebAuthn::Algorithm::ES384, KWebAuthn::Algorithm::ES512,
+			KWebAuthn::Algorithm::EdDSA, KWebAuthn::Algorithm::RS256
+		};
 
 		KWebAuthn WebAuthn(Config);
 
@@ -742,7 +823,7 @@ TEST_CASE("KWebAuthn")
 
 			if (!Vector.bSupported)
 			{
-				// an algorithm that the options do not offer
+				// an algorithm that the class does not have
 				CHECK ( bRegistered == false );
 				CHECK ( Credential.sID.empty() );
 				continue;
@@ -793,6 +874,43 @@ TEST_CASE("KWebAuthn")
 			CHECK ( bLoggedIn );
 			CHECK ( Credential.bBackedUp     == ((Vector.LoginFlags() & iBackedUp) != 0) );
 			CHECK ( Credential.bUserVerified == (Stored.bUserVerified || (Vector.LoginFlags() & iUserVerified) != 0) );
+		}
+	}
+
+	SECTION("test vectors with an algorithm that the options do not offer")
+	{
+		for (auto& Vector : Vectors())
+		{
+			bool bES384 = Vector.sName.contains("ES384");
+			bool bES512 = Vector.sName.contains("ES512");
+
+			if (!bES384 && !bES512)
+			{
+				continue;
+			}
+
+			INFO ( Vector.sName );
+
+			auto sChallenge = KBase64Url::Encode(kUnHex(Vector.sRegistrationChallenge));
+			auto Config     = ExampleConfig();
+
+			Config.Verification = KWebAuthn::UserVerification::Preferred;
+
+			KWebAuthn::Credential Credential;
+
+			// the default algorithms have neither of the two
+			CHECK ( KWebAuthn(Config).VerifyRegistration(Vector.RegistrationResponse(), sChallenge, Credential) == false );
+			CHECK ( Credential.sID.empty() );
+
+			// the other one of the two is no offer either
+			Config.Algorithms = { KWebAuthn::Algorithm::ES256, bES384 ? KWebAuthn::Algorithm::ES512 : KWebAuthn::Algorithm::ES384 };
+
+			CHECK ( KWebAuthn(Config).VerifyRegistration(Vector.RegistrationResponse(), sChallenge, Credential) == false );
+
+			Config.Algorithms = { bES384 ? KWebAuthn::Algorithm::ES384 : KWebAuthn::Algorithm::ES512 };
+
+			CHECK ( KWebAuthn(Config).VerifyRegistration(Vector.RegistrationResponse(), sChallenge, Credential) );
+			CHECK ( Credential.sID == kUnHex(Vector.sCredentialID) );
 		}
 	}
 
@@ -911,6 +1029,19 @@ TEST_CASE("KWebAuthn")
 		CHECK ( jOptions("authenticatorSelection")("residentKey").String()      == "preferred"   );
 		CHECK ( jOptions("authenticatorSelection")("requireResidentKey").Bool() == false         );
 		CHECK ( jOptions("authenticatorSelection")("userVerification").String() == "discouraged" );
+
+		// other algorithms, in the order of the configuration
+		Config.Algorithms = { KWebAuthn::Algorithm::ES384, KWebAuthn::Algorithm::ES512, KWebAuthn::Algorithm::ES256 };
+
+		jOptions = KWebAuthn(Config).RegistrationOptions({ "handle", "jdoe", "John Doe" }, sChallenge);
+
+		auto& jConfigured = jOptions("pubKeyCredParams");
+
+		REQUIRE ( jConfigured.size() == 3 );
+		CHECK   ( jConfigured(0)("alg").Int64() == -35 );
+		CHECK   ( jConfigured(1)("alg").Int64() == -36 );
+		CHECK   ( jConfigured(2)("alg").Int64() == -7  );
+		CHECK   ( jConfigured(0)("type").String() == "public-key" );
 	}
 
 	SECTION("registration and login")
@@ -976,6 +1107,85 @@ TEST_CASE("KWebAuthn")
 		Credential.sUserHandle.clear();
 
 		CHECK ( WebAuthn.VerifyAuthentication(Login(Device, sChallenge, setup), sChallenge, Credential) );
+	}
+
+	SECTION("credentials of the algorithms ES384 and ES512")
+	{
+		auto Config = ExampleConfig();
+		Config.Algorithms = { KWebAuthn::Algorithm::ES384, KWebAuthn::Algorithm::ES512, KWebAuthn::Algorithm::ES256 };
+
+		KWebAuthn WebAuthn(Config);
+		KWebAuthn Default(ExampleConfig());
+
+		for (auto Curve : { KECKey::Curve::P384, KECKey::Curve::P521 })
+		{
+			bool    bP384      = Curve == KECKey::Curve::P384;
+			int64_t iAlgorithm = bP384 ? -35 : -36;
+			int64_t iCurve     = bP384 ?   2 :   3;
+
+			INFO ( (bP384 ? "ES384" : "ES512") );
+
+			Authenticator Device(Curve);
+
+			// the default algorithms have neither of the two
+			KString sChallenge;
+			auto    jOptions = Default.RegistrationOptions({ "handle", "jdoe", "John Doe" }, sChallenge);
+
+			KWebAuthn::Credential Credential;
+
+			CHECK ( Default.VerifyRegistration(Register(Device, sChallenge), sChallenge, Credential) == false );
+			CHECK ( Credential.sID.empty() );
+
+			Credential = Registered(WebAuthn, Device);
+
+			CHECK ( Credential.sID        == Device.sCredentialID         );
+			CHECK ( Credential.sPublicKey == Device.CoseKey().Serialize() );
+
+			jOptions = WebAuthn.AuthenticationOptions(sChallenge);
+
+			CHECK ( WebAuthn.VerifyAuthentication(Login(Device, sChallenge), sChallenge, Credential) );
+
+			// a login takes a stored credential also when a new one could not have its algorithm
+			CHECK ( Default.VerifyAuthentication(Login(Device, sChallenge), sChallenge, Credential) );
+
+			// the signature of another key on the curve, and of a key on another curve
+			Authenticator Other(Curve);
+			Other.sCredentialID = Device.sCredentialID;
+
+			CHECK ( WebAuthn.VerifyAuthentication(Login(Other, sChallenge), sChallenge, Credential) == false );
+
+			Authenticator P256;
+			P256.sCredentialID = Device.sCredentialID;
+
+			CHECK ( WebAuthn.VerifyAuthentication(Login(P256, sChallenge), sChallenge, Credential) == false );
+
+			// a registration with a changed public key
+			auto Refused = [&](const KCBOR& PublicKey) -> bool
+			{
+				Setup setup;
+				setup.PublicKey = PublicKey;
+
+				KWebAuthn::Credential New;
+
+				return !WebAuthn.VerifyRegistration(Register(Device, sChallenge, setup), sChallenge, New) && New.sID.empty();
+			};
+
+			auto sPoint = Device.Key.GetPublicKeyRaw();
+			auto iSize  = (sPoint.size() - 1) / 2;
+			auto X      = KCBOR::Bytes(sPoint.Mid(1, iSize));
+			auto Y      = KCBOR::Bytes(sPoint.Mid(1 + iSize, iSize));
+
+			// the key as it is
+			CHECK ( Refused(KCBOR::Map().Add(1, 2).Add(3, iAlgorithm).Add(-1, iCurve).Add(-2, X).Add(-3, Y)) == false );
+
+			// with the curve of ES256, and with the algorithm ES256
+			CHECK ( Refused(KCBOR::Map().Add(1, 2).Add(3, iAlgorithm).Add(-1, 1).Add(-2, X).Add(-3, Y)) );
+			CHECK ( Refused(KCBOR::Map().Add(1, 2).Add(3, -7).Add(-1, iCurve).Add(-2, X).Add(-3, Y)) );
+
+			// a coordinate without its first byte, and a point that is not on the curve
+			CHECK ( Refused(KCBOR::Map().Add(1, 2).Add(3, iAlgorithm).Add(-1, iCurve).Add(-2, X).Add(-3, KCBOR::Bytes(sPoint.Mid(2 + iSize, iSize - 1)))) );
+			CHECK ( Refused(KCBOR::Map().Add(1, 2).Add(3, iAlgorithm).Add(-1, iCurve).Add(-2, X).Add(-3, X)) );
+		}
 	}
 
 	SECTION("signature counter")
@@ -1168,8 +1378,8 @@ TEST_CASE("KWebAuthn")
 			auto  X      = KCBOR::Bytes(sPoint.Mid(1, 32));
 			auto  Y      = KCBOR::Bytes(sPoint.Mid(33, 32));
 
-			// ES384, which the options do not offer
-			setup.PublicKey = KCBOR::Map().Add(1, 2).Add(3, -35).Add(-1, 2).Add(-2, X).Add(-3, Y);
+			// a key for ES384, which the options do not offer
+			setup.PublicKey = Authenticator(KECKey::Curve::P384).CoseKey();
 			CHECK ( Refused(setup, sChallenge) );
 
 			// ES256 with another curve, with a short coordinate, with text as coordinate

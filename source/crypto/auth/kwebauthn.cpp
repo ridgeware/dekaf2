@@ -78,9 +78,13 @@ constexpr int64_t iKeyTypeOKP          = 1;
 constexpr int64_t iKeyTypeEC2          = 2;
 constexpr int64_t iKeyTypeRSA          = 3;
 constexpr int64_t iCurveP256           = 1;
+constexpr int64_t iCurveP384           = 2;
+constexpr int64_t iCurveP521           = 3;
 constexpr int64_t iCurveEd25519        = 6;
 constexpr int64_t iAlgorithmES256      = -7;
 constexpr int64_t iAlgorithmEdDSA      = -8;
+constexpr int64_t iAlgorithmES384      = -35;
+constexpr int64_t iAlgorithmES512      = -36;
 constexpr int64_t iAlgorithmRS256      = -257;
 
 constexpr std::size_t iMaxCredentialID = 1023;
@@ -119,6 +123,58 @@ KStringViewZ ToString(KWebAuthn::Discoverable Discovery)
 	}
 
 	return "";
+}
+
+//-----------------------------------------------------------------------------
+/// @return the number that COSE has for an algorithm
+int64_t ToCose(KWebAuthn::Algorithm Algorithm)
+//-----------------------------------------------------------------------------
+{
+	switch (Algorithm)
+	{
+		case KWebAuthn::Algorithm::ES256: return iAlgorithmES256;
+		case KWebAuthn::Algorithm::ES384: return iAlgorithmES384;
+		case KWebAuthn::Algorithm::ES512: return iAlgorithmES512;
+		case KWebAuthn::Algorithm::EdDSA: return iAlgorithmEdDSA;
+		case KWebAuthn::Algorithm::RS256: return iAlgorithmRS256;
+	}
+
+	return 0;
+}
+
+//-----------------------------------------------------------------------------
+/// an ECDSA algorithm with its curve. WebAuthn gives each of them one curve.
+struct ECAlgorithm
+//-----------------------------------------------------------------------------
+{
+	int64_t       iCurve; // the number that COSE has for the curve
+	KECKey::Curve Curve;
+	std::size_t   iSize;  // bytes of a coordinate
+	KStringView   sName;
+	KStringView   sCurve;
+};
+
+//-----------------------------------------------------------------------------
+/// @return false if the number is not the one of an ECDSA algorithm of this class
+bool GetECAlgorithm(int64_t iAlgorithm, ECAlgorithm& EC)
+//-----------------------------------------------------------------------------
+{
+	switch (iAlgorithm)
+	{
+		case iAlgorithmES256:
+			EC = { iCurveP256, KECKey::Curve::P256, 32, "ES256", "P-256" };
+			return true;
+
+		case iAlgorithmES384:
+			EC = { iCurveP384, KECKey::Curve::P384, 48, "ES384", "P-384" };
+			return true;
+
+		case iAlgorithmES512:
+			EC = { iCurveP521, KECKey::Curve::P521, 66, "ES512", "P-521" };
+			return true;
+	}
+
+	return false;
 }
 
 //-----------------------------------------------------------------------------
@@ -255,7 +311,8 @@ public:
 private:
 //----------
 
-	enum class Algorithm : uint8_t { None, ES256, RS256, EdDSA };
+	// ECDSA is ES256, ES384 or ES512, as the curve of the key has it
+	enum class Algorithm : uint8_t { None, ECDSA, RS256, EdDSA };
 
 	Algorithm   m_Algorithm { Algorithm::None };
 	KECKey      m_ECKey;
@@ -281,31 +338,33 @@ bool PublicKey::Load(const KCBOR& Key, KString& sError)
 	auto iKeyType   = Key(iCoseKeyType  ).GetInt64();
 	auto iAlgorithm = Key(iCoseAlgorithm).GetInt64();
 
-	if (iKeyType == iKeyTypeEC2 && iAlgorithm == iAlgorithmES256)
+	ECAlgorithm EC {};
+
+	if (iKeyType == iKeyTypeEC2 && GetECAlgorithm(iAlgorithm, EC))
 	{
 		auto& X = Key(iCoseX);
 		auto& Y = Key(iCoseY);
 
-		if (Key(iCoseCurve) != iCurveP256 || !X.IsBytes() || !Y.IsBytes() || X.size() != 32 || Y.size() != 32)
+		if (Key(iCoseCurve) != EC.iCurve || !X.IsBytes() || !Y.IsBytes() || X.size() != EC.iSize || Y.size() != EC.iSize)
 		{
-			sError = "the public key for ES256 is no point of the curve P-256";
+			sError = kFormat("the public key for {} is no point of the curve {}", EC.sName, EC.sCurve);
 			return false;
 		}
 
 		// the uncompressed point: 0x04 || x || y
 		KString sPoint;
-		sPoint.reserve(65);
+		sPoint.reserve(1 + 2 * EC.iSize);
 		sPoint += '\x04';
 		sPoint += X.GetString();
 		sPoint += Y.GetString();
 
-		if (!m_ECKey.CreateFromRaw(sPoint, false))
+		if (!m_ECKey.CreateFromRaw(sPoint, false, EC.Curve))
 		{
-			sError = kFormat("the public key for ES256 is not valid: {}", m_ECKey.Error());
+			sError = kFormat("the public key for {} is not valid: {}", EC.sName, m_ECKey.Error());
 			return false;
 		}
 
-		m_Algorithm = Algorithm::ES256;
+		m_Algorithm = Algorithm::ECDSA;
 		return true;
 	}
 
@@ -369,7 +428,7 @@ bool PublicKey::Verify(KStringView sData, KStringView sSignature) const
 {
 	switch (m_Algorithm)
 	{
-		case Algorithm::ES256:
+		case Algorithm::ECDSA:
 			return KECVerify().Verify(m_ECKey, sData, sSignature, KECVerify::Format::Der);
 
 		case Algorithm::RS256:
@@ -407,11 +466,17 @@ KJSON KWebAuthn::RegistrationOptions(const User& user, KString& sChallenge, cons
 
 	// in the order of preference
 	KJSON jAlgorithms = KJSON::array();
-	jAlgorithms.push_back(KJSON{{ "type", "public-key" }, { "alg", iAlgorithmES256 }});
-#if DEKAF2_HAS_ED25519
-	jAlgorithms.push_back(KJSON{{ "type", "public-key" }, { "alg", iAlgorithmEdDSA }});
+
+	for (auto Offered : m_Config.Algorithms)
+	{
+#if !DEKAF2_HAS_ED25519
+		if (Offered == Algorithm::EdDSA)
+		{
+			continue;
+		}
 #endif
-	jAlgorithms.push_back(KJSON{{ "type", "public-key" }, { "alg", iAlgorithmRS256 }});
+		jAlgorithms.push_back(KJSON{{ "type", "public-key" }, { "alg", ToCose(Offered) }});
+	}
 
 	KJSON jOptions;
 
@@ -621,12 +686,19 @@ bool KWebAuthn::VerifyRegistration(const KJSON& jResponse, KStringView sChalleng
 		return SetError("the response names another credential ID than the authenticator data");
 	}
 
-	// only the algorithms of the options load
 	PublicKey Key;
 
 	if (!Key.Load(AuthData.PublicKey, sError))
 	{
 		return SetError(sError);
+	}
+
+	// a new credential has one of the algorithms of the options
+	auto iAlgorithm = AuthData.PublicKey(iCoseAlgorithm).GetInt64();
+
+	if (std::none_of(m_Config.Algorithms.begin(), m_Config.Algorithms.end(), [iAlgorithm](Algorithm Offered) { return ToCose(Offered) == iAlgorithm; }))
+	{
+		return SetError(kFormat("the public key has the algorithm {}, which the options did not offer", iAlgorithm));
 	}
 
 	if (Format.GetString() == "none" && Statement.size() != 0)

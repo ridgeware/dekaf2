@@ -96,8 +96,9 @@ DEKAF2_NAMESPACE_BEGIN
 /// parseRequestOptionsFromJSON(), the responses the output of
 /// PublicKeyCredential.toJSON().
 ///
-/// Supported are public keys of the algorithms ES256, RS256, and EdDSA with
-/// Ed25519 where OpenSSL has it. The class asks for no attestation. An
+/// Supported are public keys of the algorithms ES256, ES384, ES512, RS256, and
+/// EdDSA with Ed25519 where OpenSSL has it. Config::Algorithms selects those
+/// that a new credential may have. The class asks for no attestation. An
 /// attestation statement that an authenticator sends anyway is not verified,
 /// only its format is noted: there is no proof of the make of an authenticator.
 ///
@@ -128,6 +129,16 @@ public:
 		Discouraged
 	};
 
+	/// the signature algorithms of a credential
+	enum class Algorithm : uint8_t
+	{
+		ES256, ///< ECDSA with the curve P-256 and SHA-256
+		ES384, ///< ECDSA with the curve P-384 and SHA-384
+		ES512, ///< ECDSA with the curve P-521 and SHA-512
+		EdDSA, ///< Ed25519, left out where OpenSSL does not have it
+		RS256  ///< RSA (PKCS #1 v1.5) with SHA-256
+	};
+
 	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 	struct DEKAF2_PUBLIC Config
 	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -145,6 +156,10 @@ public:
 		Discoverable         Discovery    { Discoverable::Required     };
 		/// the time the browser gives the user for a ceremony
 		KDuration            Timeout      { chrono::minutes(5)         };
+		/// The algorithms that a new credential may have, in the order of preference: an
+		/// authenticator takes the first one that it has. A login takes a stored credential
+		/// of any algorithm of this class.
+		std::vector<Algorithm> Algorithms { Algorithm::ES256, Algorithm::EdDSA, Algorithm::RS256 };
 	};
 
 	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::

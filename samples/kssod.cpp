@@ -60,10 +60,13 @@
 //   * sessions : KSessionSQLiteStore behind a KSessionCachingStore
 //                (the OP login sessions that make SSO work), filed under the
 //                SHA-256 of the session token
-//   * signing  : the RS256 private key is persisted as PEM (--signkey), so
-//                tokens stay verifiable across restarts. Its key id is the
-//                thumbprint of the key: when the key file is lost, the new key
-//                has a new id, and the relying parties ask for the keys again.
+//   * signing  : the private key that signs the tokens is persisted as PEM
+//                (--signkey), so tokens stay verifiable across restarts. A new
+//                key is an EC key on P-384, which signs ES384. A key file with
+//                an EC key on P-256 signs ES256, one with an RSA key RS256. The
+//                key id is the thumbprint of the key: when the key file is
+//                lost or replaced, the new key has a new id, and the relying
+//                parties ask for the keys again.
 //   * grants   : KSSOdGrantStore - the refresh tokens (tables kssod_refresh_*),
 //                as SHA-256 only. A restart must not sign every user out of
 //                every application; --revoke-tokens and --revoke-all-tokens
@@ -119,7 +122,7 @@
 #include <dekaf2/crypto/auth/ktotp.h>          // TOTP / HOTP / backup + email-OTP helpers
 #include <dekaf2/crypto/auth/kwebauthn.h>      // passkeys
 #include <dekaf2/crypto/encoding/kbase64.h>    // KBase64Url: the ID of a passkey in a form
-#include <dekaf2/crypto/rsa/krsakey.h>
+#include <dekaf2/crypto/ec/keckey.h>           // KECKey: a new token signing key
 #include <dekaf2/crypto/hash/kmessagedigest.h> // KSHA256 (pending-2FA token)
 #include <dekaf2/crypto/random/krandom.h>      // kGetRandom (pending-2FA token)
 #include <dekaf2/web/url/kurl.h>
@@ -832,7 +835,7 @@ int main(int argc, char** argv)
 		                                        kFormat("{}://localhost:{}", !bNoTLS ? "https" : "http", Settings.iPort));
 		KString  sName                = Options("name <text>           : the name of this sign-in service, as its pages, its mails, the authenticator apps and the passkeys show it (default kssod) - choose it before the first users set up an authenticator app or a passkey, those keep the name they were set up with", "");
 		KString  sDB                  = Options("db <path>             : SQLite database file", kFormat("{}/kssod.sqlite", sConfigDir));
-		KString  sKeyFile             = Options("signkey <path>        : RS256 token signing key (PEM); generated if missing", kFormat("{}/kssod.key", sConfigDir));
+		KString  sKeyFile             = Options("signkey <path>        : token signing key (PEM): an EC key on P-384 or P-256 (ES384, ES256) or an RSA key (RS256); a key on P-384 is generated if missing", kFormat("{}/kssod.key", sConfigDir));
 		KString  sSpoolDir            = Options("spool <dir>           : mail spool directory - undeliverable mail waits here and survives restarts", kFormat("{}/spool", sConfigDir));
 		Settings.iMaxConnections      = Options("n <max>               : max parallel connections (default 25)", 25);
 //		Settings.iMaxKeepaliveRounds  = Options("keepalive <maxrounds> : max keepalive rounds (default 10, 0 == off)", 10);
@@ -1188,25 +1191,38 @@ int main(int argc, char** argv)
 			return 0;
 		}
 
-		// --- persistent RS256 signing key ------------------------------------
-		KRSAKey SigningKey;
-		if (!SigningKey.Load(sKeyFile))
+		// --- persistent token signing key ------------------------------------
+		// The type of the key selects the signature algorithm. An existing key
+		// is never replaced: the relying parties know its id.
+		KOpenIDServer::SigningKey SigningKey;
+
+		if (kFileExists(sKeyFile))
 		{
-			SigningKey = KRSAKey(2048);
-			if (SigningKey.empty())
+			if (!SigningKey.CreateFromPEM(kReadAll(sKeyFile)))
 			{
-				KErr.FormatLine("kssod: could not generate an RSA signing key");
+				KErr.FormatLine("kssod: {} holds no token signing key - it has to be a private RSA key, or a private EC key on P-256 or P-384", sKeyFile);
 				return 1;
 			}
-			if (!SigningKey.Save(sKeyFile, /*bPrivateKey=*/true))
-			{
-				KErr.FormatLine("kssod: warning: could not persist signing key to {}", sKeyFile);
-			}
-			KOut.FormatLine(":: generated a new RS256 signing key -> {}", sKeyFile);
+
+			KOut.FormatLine(":: loaded {} signing key from {}", SigningKey.GetJWSAlgorithm(), sKeyFile);
 		}
 		else
 		{
-			KOut.FormatLine(":: loaded RS256 signing key from {}", sKeyFile);
+			KECKey NewKey(KECKey::Curve::P384);
+
+			if (NewKey.empty())
+			{
+				KErr.FormatLine("kssod: could not generate a signing key");
+				return 1;
+			}
+
+			if (!kWriteFile(sKeyFile, NewKey.GetPEM(true), 0600))
+			{
+				KErr.FormatLine("kssod: warning: could not persist signing key to {}", sKeyFile);
+			}
+
+			SigningKey = std::move(NewKey);
+			KOut.FormatLine(":: generated a new {} signing key -> {}", SigningKey.GetJWSAlgorithm(), sKeyFile);
 		}
 
 		// --- stores ----------------------------------------------------------

@@ -114,6 +114,7 @@
 #include <dekaf2/rest/framework/krestserver.h>
 #include <dekaf2/http/server/khttperror.h>
 #include <dekaf2/http/protocol/khttp_header.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/crypto/auth/kopenidserver.h>
 #include <dekaf2/crypto/auth/ksession.h>
 #include <dekaf2/crypto/auth/bits/ksessionsqlitestore.h>
@@ -852,7 +853,7 @@ int main(int argc, char** argv)
 		Settings.sKey                 = Options("key <file>            : TLS private key filepath (.pem), defaults to ephemeral key", "");
 		Settings.bStoreEphemeralCert  = Options("persist               : should a self-signed cert be persisted to disk and reused at next start?", false);
 		Settings.sTLSPassword         = Options("tlspass <pass>        : TLS certificate password, if any", "");
-		Settings.sAllowedCipherSuites = Options("ciphers <suites>      : colon delimited list of permitted cipher suites for TLS (check your OpenSSL documentation for values), defaults to \"PFS\", which selects all suites with Perfect Forward Secrecy and GCM or POLY1305", "");
+		Settings.sAllowedCipherSuites = Options("ciphers <suites>      : colon delimited list of permitted cipher suites for TLS (check your OpenSSL documentation for values), defaults to \"PFS\", which selects all suites with Perfect Forward Secrecy and GCM or POLY1305", "PFS");
 		std::vector<KStringViewZ> ACMEDomains = Options("acme <domain>    : obtain and renew the TLS certificate for <domain> via ACME / Let's Encrypt (repeatable) - the CA connects to port 443 of the domain, which must reach this server; set --issuer to the same domain", std::vector<KStringViewZ>{});
 		Settings.sACMEContact         = Options("acmecontact <mailto>  : ACME account contact, e.g. mailto:admin@example.com", "");
 		Settings.sACMEDirectoryURL    = Options("acmedir <url>         : ACME directory URL, default Let's Encrypt production", "");
@@ -912,6 +913,12 @@ int main(int argc, char** argv)
 		// --notls was given without a real cert.
 		Settings.bCreateEphemeralCert = !bNoTLS;
 		const bool bTLS = !bNoTLS || !Settings.sCert.empty() || !Settings.sKey.empty();
+
+		// the server and the TLS clients of this process take the key exchange groups of
+		// OpenSSL, not those of a TLS policy of the system: the list of OpenSSL has the
+		// hybrid group X25519MLKEM768. An OpenSSL before 3.5 does not know the name
+		// DEFAULT and keeps its groups.
+		KTLSContext::SetDefaultGroups("DEFAULT");
 
 		// automatic certificates via ACME - the server starts with the configured or
 		// the self-signed cert and switches once the certificate is issued

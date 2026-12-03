@@ -49,6 +49,7 @@
 #include <dekaf2/rest/serving/kcompressioncache.h>
 #include <dekaf2/core/init/dekaf2.h> // KInit()
 #include <dekaf2/net/address/knetworkinterface.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/crypto/rsa/krsacert.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
 #include <dekaf2/system/os/kservice.h>
@@ -112,7 +113,7 @@ public:
 		Settings.bStoreEphemeralCert  = Options("persist               : should a self-signed cert be persisted to disk and reused at next start?", false);
 		Settings.bCreateEphemeralCert =!Options("notls                 : do NOT switch to TLS mode if cert and key were not provided", false);
 		Settings.sTLSPassword         = Options("tlspass <pass>        : TLS certificate password, if any", "");
-		Settings.sAllowedCipherSuites = Options("ciphers <suites>      : colon delimited list of permitted cipher suites for TLS (check your OpenSSL documentation for values), defaults to \"PFS\", which selects all suites with Perfect Forward Secrecy and GCM or POLY1305", "");
+		Settings.sAllowedCipherSuites = Options("ciphers <suites>      : colon delimited list of permitted cipher suites for TLS (check your OpenSSL documentation for values), defaults to \"PFS\", which selects all suites with Perfect Forward Secrecy and GCM or POLY1305", "PFS");
 		std::vector<KStringViewZ> Domains = Options("domain <name>     : additional domain or IP for the TLS certificate (repeatable)", std::vector<KStringViewZ>{});
 		bool bNoLocalNets             = Options("nolocalnets           : do not include local network addresses in the self-signed TLS certificate", false);
 		std::vector<KStringViewZ> ACMEDomains = Options("acme <domain> : obtain and renew the TLS certificate for <domain> via ACME / Let's Encrypt (repeatable) - the CA connects to port 443 of the domain, which must reach this server", std::vector<KStringViewZ>{});
@@ -128,6 +129,12 @@ public:
 
 		// do a final check if all required options were set
 		if (!Options.Check()) return 1;
+
+		// the server and the TLS clients of this process take the key exchange groups of
+		// OpenSSL, not those of a TLS policy of the system: the list of OpenSSL has the
+		// hybrid group X25519MLKEM768. An OpenSSL before 3.5 does not know the name
+		// DEFAULT and keeps its groups.
+		KTLSContext::SetDefaultGroups("DEFAULT");
 
 		// automatic certificates via ACME - the server starts with the configured or
 		// the self-signed cert and switches once the certificate is issued

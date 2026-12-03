@@ -214,7 +214,6 @@ TEST_CASE("KOpenIDKeys")
 		CHECK_FALSE ( Keys.VerifySignature("test-ec", "ES256", "", "tampered.data", sSig) );
 	}
 
-#if DEKAF2_HAS_ED25519
 	SECTION("ES384: JWK parse + VerifySignature")
 	{
 		KECKey Key(KECKey::Curve::P384);
@@ -254,6 +253,46 @@ TEST_CASE("KOpenIDKeys")
 		CHECK_FALSE ( Keys.VerifySignature("test-ec384", "ES384", "", "tampered.data", sSig) );
 	}
 
+	SECTION("ES512: JWK parse + VerifySignature")
+	{
+		KECKey Key(KECKey::Curve::P521);
+		REQUIRE_FALSE ( Key.empty() );
+
+		// the same P-521 key under two key IDs: once with its algorithm,
+		// and once with the algorithm of the curve P-384
+		KJSON jwks = { {"keys", KJSON::array({
+			Key.GetPublicJWK("test-ec521"),
+			Key.GetPublicJWK("test-mislabeled", "ES384")
+		})} };
+
+		KOpenIDKeys Keys(jwks);
+		CHECK ( Keys.IsValid() );
+		CHECK ( Keys.size() == 2 );
+
+		KStringView sData = "eyJhbGciOiJFUzUxMiJ9.eyJzdWIiOiJ0ZXN0In0";
+		KECSign Signer;
+		auto sSig = Signer.Sign(Key, sData);
+		REQUIRE ( sSig.size() == 132 );
+
+		// positive verification
+		CHECK ( Keys.VerifySignature("test-ec521", "ES512", "", sData, sSig) );
+
+		// the algorithm of the token is not the one of the key
+		CHECK_FALSE ( Keys.VerifySignature("test-ec521", "ES384", "", sData, sSig) );
+
+		// ES384 with a key that is not on the curve P-384
+		CHECK_FALSE ( Keys.VerifySignature("test-mislabeled", "ES384", "", sData, sSig) );
+
+		// tampered signature
+		KString sTampered = sSig;
+		sTampered[131] ^= 0x01;
+		CHECK_FALSE ( Keys.VerifySignature("test-ec521", "ES512", "", sData, sTampered) );
+
+		// tampered data
+		CHECK_FALSE ( Keys.VerifySignature("test-ec521", "ES512", "", "tampered.data", sSig) );
+	}
+
+#if DEKAF2_HAS_ED25519
 	SECTION("EdDSA: JWK parse + VerifySignature")
 	{
 		// generate an Ed25519 key pair

@@ -45,7 +45,7 @@
 #include <dekaf2/crypto/auth/kopenid.h>          // KOpenIDKeys (verify our own access token)
 #include <dekaf2/crypto/auth/kpasswordhash.h>    // KPasswordHash (client secret)
 #include <dekaf2/crypto/rsa/krsasign.h>          // KRSASign (RS256)
-#include <dekaf2/crypto/ec/kecsign.h>            // KECSign (ES256, ES384)
+#include <dekaf2/crypto/ec/kecsign.h>            // KECSign (ES256, ES384, ES512)
 #include <dekaf2/crypto/hash/kmessagedigest.h>   // KSHA256 (PKCE)
 #include <dekaf2/crypto/encoding/kbase64.h>      // KBase64Url
 #include <dekaf2/crypto/random/krandom.h>        // kGetRandom

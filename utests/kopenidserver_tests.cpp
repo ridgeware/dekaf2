@@ -1435,6 +1435,13 @@ TEST_CASE("KOpenIDServer signing key")
 		CHECK_FALSE ( JWT.Check(Other.sIDToken, Providers) );
 	}
 
+	SECTION("an EC key on P-521 signs ES512")
+	{
+		auto Out = Issue(KECKey(KECKey::Curve::P521));
+		CheckIssued(Out, "ES512", "EC", 132);
+		CHECK ( kjson::GetStringRef(Out.jJWKS["keys"][0], "crv") == "P-521" );
+	}
+
 	SECTION("without a key id the thumbprint of an EC key is published")
 	{
 		KECKey Key(KECKey::Curve::P384);
@@ -1453,6 +1460,9 @@ TEST_CASE("KOpenIDServer signing key")
 
 		CHECK ( Key.CreateFromPEM(KECKey(KECKey::Curve::P384).GetPEM(true)) );
 		CHECK ( Key.GetJWSAlgorithm() == "ES384" );
+
+		CHECK ( Key.CreateFromPEM(KECKey(KECKey::Curve::P521).GetPEM(true)) );
+		CHECK ( Key.GetJWSAlgorithm() == "ES512" );
 
 		CHECK ( Key.CreateFromPEM(KECKey(true).GetPEM(true)) );
 		CHECK ( Key.GetJWSAlgorithm() == "ES256" );

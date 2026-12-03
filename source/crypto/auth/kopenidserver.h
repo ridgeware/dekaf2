@@ -319,7 +319,7 @@ public:
 	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 	/// The private key that signs the id and access tokens. The type of the key
 	/// selects the signature algorithm: an RSA key signs with RS256, an EC key
-	/// with ES256 (P-256) or ES384 (P-384).
+	/// with ES256 (P-256), ES384 (P-384) or ES512 (P-521).
 	class DEKAF2_PUBLIC SigningKey
 	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 	{
@@ -332,11 +332,11 @@ public:
 		SigningKey() = default;
 		/// sign with RS256
 		SigningKey(KRSAKey Key) : m_RSAKey(std::move(Key)) {}
-		/// sign with ES256 or ES384, as the curve of the key has it
+		/// sign with ES256, ES384 or ES512, as the curve of the key has it
 		SigningKey(KECKey Key) : m_ECKey(std::move(Key)) {}
 
 		/// load a private key from a PEM string: an RSA key, or an EC key on
-		/// P-256 or P-384
+		/// P-256, P-384 or P-521
 		/// @param sPEM the PEM-encoded private key
 		/// @param sPassword optional password for an encrypted PEM key
 		/// @return false if the PEM holds no such key
@@ -347,7 +347,7 @@ public:
 		bool empty() const { return m_RSAKey.empty() && m_ECKey.empty(); }
 
 		/// get the JWS algorithm (RFC 7518) of a signature with this key
-		/// @return "RS256" for an RSA key, "ES256" or "ES384" for an EC key
+		/// @return "RS256" for an RSA key, "ES256", "ES384" or "ES512" for an EC key
 		DEKAF2_NODISCARD
 		KStringView GetJWSAlgorithm() const;
 
@@ -373,7 +373,7 @@ public:
 	/// @param Clients      the relying-party registry; non-null
 	/// @param Grants       code + refresh storage; non-null
 	/// @param Key          the private key that signs the id and access tokens: a KRSAKey
-	///                     (RS256) or a KECKey (ES256, ES384)
+	///                     (RS256) or a KECKey (ES256, ES384, ES512)
 	KOpenIDServer(Config config,
 	              std::shared_ptr<KSession>     LoginSession,
 	              std::shared_ptr<UserStore>    Users,

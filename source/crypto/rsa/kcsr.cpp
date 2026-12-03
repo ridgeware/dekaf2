@@ -212,12 +212,22 @@ bool KCSR::Create
 	}
 
 	// SHA-256, as the CA must be able to verify this signature as proof of possession.
-	// An EC key on a larger curve than P-256 signs with SHA-384.
+	// An EC key on a larger curve than P-256 signs with SHA-384, one on a larger
+	// curve than P-384 with SHA-512.
 	const EVP_MD* Digest = ::EVP_sha256();
 
-	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC && ::EVP_PKEY_bits(pKey) > 256)
+	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC)
 	{
-		Digest = ::EVP_sha384();
+		auto iBits = ::EVP_PKEY_bits(pKey);
+
+		if (iBits > 384)
+		{
+			Digest = ::EVP_sha512();
+		}
+		else if (iBits > 256)
+		{
+			Digest = ::EVP_sha384();
+		}
 	}
 
 	if (!::X509_REQ_sign(m_Request, pKey, Digest))

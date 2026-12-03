@@ -193,7 +193,8 @@ public:
 	/// like Create() - the one signature algorithm every external parser verifies
 	bool Sign(const KRSAKey& Key);
 	/// sign the cert with the given EC key, e.g. after AddExtension(). Uses SHA-256
-	/// for a key on P-256 and SHA-384 for a key on P-384, like Create()
+	/// for a key on P-256, SHA-384 for a key on P-384 and SHA-512 for a key on P-521,
+	/// like Create()
 	bool Sign(const KECKey& Key);
 
 	/// get the cert, may return nullptr in case of error or default construction

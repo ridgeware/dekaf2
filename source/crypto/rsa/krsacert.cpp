@@ -155,13 +155,24 @@ KUnixTime from_ASN1_time(const ASN1_TIME* asn1_time)
 // The digest for the signature of a cert. SHA-256, not SHA3: browsers
 // (BoringSSL, WebKit, NSS) cannot verify RSA-SHA3 signatures - Chrome
 // answers such a cert with the non-bypassable ERR_CERT_INVALID.
-// An EC key on a larger curve than P-256 signs with SHA-384.
+// An EC key on a larger curve than P-256 signs with SHA-384, one on a larger
+// curve than P-384 with SHA-512.
 const EVP_MD* SignatureDigest(EVP_PKEY* pKey)
 //---------------------------------------------------------------------------
 {
-	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC && ::EVP_PKEY_bits(pKey) > 256)
+	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC)
 	{
-		return ::EVP_sha384();
+		auto iBits = ::EVP_PKEY_bits(pKey);
+
+		if (iBits > 384)
+		{
+			return ::EVP_sha512();
+		}
+
+		if (iBits > 256)
+		{
+			return ::EVP_sha384();
+		}
 	}
 
 	return ::EVP_sha256();

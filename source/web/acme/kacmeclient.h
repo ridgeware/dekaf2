@@ -95,7 +95,7 @@ public:
 	enum class KeyType
 	{
 		RSA,       ///< RSA keys (iKeyLength bits), JWS with RS256
-		EC         ///< EC keys (on Curve), JWS with ES256 or ES384 - smaller certs, faster handshakes
+		EC         ///< EC keys (on Curve), JWS with ES256, ES384 or ES512 - smaller certs, faster handshakes
 	};
 
 	struct Options
@@ -117,7 +117,8 @@ public:
 		/// key length for newly created account and certificate keys
 		uint16_t  iKeyLength     { 2048               };
 		/// the curve for newly created EC account and certificate keys, default P-256.
-		/// A stored account key keeps the curve it was created with.
+		/// A stored account key keeps the curve it was created with. Not every CA takes
+		/// every curve: Let's Encrypt takes keys on P-256 and P-384, none on P-521.
 		KECKey::Curve Curve      { KECKey::Curve::P256 };
 		/// interval between status polls
 		KDuration PollInterval   { chrono::seconds(2) };
@@ -203,7 +204,7 @@ public:
 	/// @param sPayload the payload, may be empty (POST-as-GET)
 	static KString SignJWS(const KRSAKey& Key, KJSON jProtected, KStringView sPayload);
 
-	/// sign a JWS in flattened JSON serialization with ES256 or ES384, as the
+	/// sign a JWS in flattened JSON serialization with ES256, ES384 or ES512, as the
 	/// curve of the key has it
 	static KString SignJWS(const KECKey& Key, KJSON jProtected, KStringView sPayload);
 

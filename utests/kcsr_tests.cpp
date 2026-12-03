@@ -157,6 +157,13 @@ TEST_CASE("KCSR")
 		KCSR Csr256(KECKey(true), { "ec.example.com" });
 		REQUIRE ( Csr256.empty() == false );
 		CHECK   ( ::X509_REQ_get_signature_nid(Csr256.GetRequest()) == NID_ecdsa_with_SHA256 );
+
+		// and a P-521 key signs with SHA-512
+		KECKey ECKey521(KECKey::Curve::P521);
+		KCSR   Csr521(ECKey521, { "ec.example.com" });
+		REQUIRE ( Csr521.empty() == false );
+		CHECK   ( ::X509_REQ_get_signature_nid(Csr521.GetRequest())         == NID_ecdsa_with_SHA512 );
+		CHECK   ( ::X509_REQ_verify(Csr521.GetRequest(), ECKey521.GetEVPPKey()) == 1                 );
 	}
 
 	SECTION("Errors")

@@ -152,7 +152,7 @@ TEST_CASE("KRSACert")
 
 	SECTION("a cert for an EC key")
 	{
-		// a key on P-256 signs with SHA-256, a key on P-384 with SHA-384
+		// a key on P-256 signs with SHA-256, a key on P-384 with SHA-384, a key on P-521 with SHA-512
 		auto CheckCert = [](KECKey::Curve Curve, int iKeyBits, int iSignatureNID)
 		{
 			KECKey Key(Curve);
@@ -192,6 +192,7 @@ TEST_CASE("KRSACert")
 
 		CheckCert(KECKey::Curve::P256, 256, NID_ecdsa_with_SHA256);
 		CheckCert(KECKey::Curve::P384, 384, NID_ecdsa_with_SHA384);
+		CheckCert(KECKey::Curve::P521, 521, NID_ecdsa_with_SHA512);
 	}
 
 	SECTION("a cert for an EC key that is not set")

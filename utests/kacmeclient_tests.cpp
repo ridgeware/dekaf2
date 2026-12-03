@@ -166,7 +166,35 @@ TEST_CASE("KAcmeClient")
 		constexpr KStringViewZ sDomain  = "alpha.test";
 		constexpr KStringViewZ sKeyAuth = "sometoken.somethumbprint";
 
-		auto Challenge = KAcmeClient::CreateChallengeContext(sDomain, sKeyAuth, 2048);
+		std::shared_ptr<KTLSContext> Challenge;
+		int iKeyType      { 0 };
+		int iKeyBits      { 0 };
+		int iSignatureNID { 0 };
+
+		SECTION("RSA key")
+		{
+			Challenge     = KAcmeClient::CreateChallengeContext(sDomain, sKeyAuth, 2048);
+			iKeyType      = EVP_PKEY_RSA;
+			iKeyBits      = 2048;
+			iSignatureNID = NID_sha256WithRSAEncryption;
+		}
+
+		SECTION("EC key on P-256")
+		{
+			Challenge     = KAcmeClient::CreateChallengeContext(sDomain, sKeyAuth, KECKey::Curve::P256);
+			iKeyType      = EVP_PKEY_EC;
+			iKeyBits      = 256;
+			iSignatureNID = NID_ecdsa_with_SHA256;
+		}
+
+		SECTION("EC key on P-384")
+		{
+			Challenge     = KAcmeClient::CreateChallengeContext(sDomain, sKeyAuth, KECKey::Curve::P384);
+			iKeyType      = EVP_PKEY_EC;
+			iKeyBits      = 384;
+			iSignatureNID = NID_ecdsa_with_SHA384;
+		}
+
 		REQUIRE ( Challenge != nullptr );
 
 		KTLSContext ClientCtx(false);
@@ -215,6 +243,18 @@ TEST_CASE("KAcmeClient")
 			sExpected += KSHA256(sKeyAuth).Digest();
 
 			CHECK ( Asn1View(Data) == sExpected );
+		}
+
+		// the cert has the requested key, and is signed with the digest of that key
+		{
+			auto* Key = ::X509_get_pubkey(Cert);
+			REQUIRE ( Key != nullptr );
+			CHECK   ( ::EVP_PKEY_base_id(Key)        == iKeyType      );
+			CHECK   ( ::EVP_PKEY_bits(Key)           == iKeyBits      );
+			CHECK   ( ::X509_get_signature_nid(Cert) == iSignatureNID );
+			CHECK   ( ::X509_verify(Cert, Key)       == 1             );
+
+			::EVP_PKEY_free(Key);
 		}
 
 		::X509_free(Cert);

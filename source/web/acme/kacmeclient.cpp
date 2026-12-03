@@ -113,6 +113,46 @@ KString FinishJWS(KStringView sSigningInput, KStringView sSignature)
 
 } // FinishJWS
 
+//-----------------------------------------------------------------------------
+// RFC 8737: a server TLS context with a self-signed cert that has the domain as
+// its single SAN, and a critical acmeIdentifier extension carrying SHA-256 of
+// the key authorization. Key is a KRSAKey or a KECKey.
+template<class KeyClass>
+std::shared_ptr<KTLSContext> ChallengeContext(KeyClass& Key, KStringView sDomain, KStringView sKeyAuthorization)
+//-----------------------------------------------------------------------------
+{
+	if (Key.empty())
+	{
+		kDebug(1, "cannot create challenge key: {}", Key.Error());
+		return nullptr;
+	}
+
+	KRSACert Cert(Key, sDomain, "", "", "", chrono::days(7));
+
+	KString sAcmeId("\x04\x20", 2); // a DER octet string of 32 bytes
+	sAcmeId += KSHA256(sKeyAuthorization).Digest();
+
+	if (Cert.HasError()
+		|| !Cert.AddExtension(AcmeIdOID, sAcmeId, true)
+		|| !Cert.Sign(Key))
+	{
+		kDebug(1, "cannot create challenge cert: {}", Cert.Error());
+		return nullptr;
+	}
+
+	auto Context = std::make_shared<KTLSContext>(true);
+
+	if (!Context->SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true))
+		|| !Context->SetALPN(AcmeTlsAlpn))
+	{
+		kDebug(1, "cannot create challenge context: {}", Context->Error());
+		return nullptr;
+	}
+
+	return Context;
+
+} // ChallengeContext
+
 } // end of anonymous namespace
 
 //-----------------------------------------------------------------------------
@@ -271,39 +311,19 @@ bool KAcmeClient::LoadOrCreateAccountKey()
 std::shared_ptr<KTLSContext> KAcmeClient::CreateChallengeContext(KStringView sDomain, KStringView sKeyAuthorization, uint16_t iKeyLength)
 //-----------------------------------------------------------------------------
 {
-	// RFC 8737: a self-signed cert with the domain as its single SAN, and a critical
-	// acmeIdentifier extension carrying SHA-256 of the key authorization
 	KRSAKey Key(iKeyLength);
 
-	if (Key.empty())
-	{
-		kDebug(1, "cannot create challenge key: {}", Key.Error());
-		return nullptr;
-	}
+	return ChallengeContext(Key, sDomain, sKeyAuthorization);
 
-	KRSACert Cert(Key, sDomain, "", "", "", chrono::days(7));
+} // CreateChallengeContext
 
-	KString sAcmeId("\x04\x20", 2); // a DER octet string of 32 bytes
-	sAcmeId += KSHA256(sKeyAuthorization).Digest();
+//-----------------------------------------------------------------------------
+std::shared_ptr<KTLSContext> KAcmeClient::CreateChallengeContext(KStringView sDomain, KStringView sKeyAuthorization, KECKey::Curve Curve)
+//-----------------------------------------------------------------------------
+{
+	KECKey Key(Curve);
 
-	if (Cert.HasError()
-		|| !Cert.AddExtension(AcmeIdOID, sAcmeId, true)
-		|| !Cert.Sign(Key))
-	{
-		kDebug(1, "cannot create challenge cert: {}", Cert.Error());
-		return nullptr;
-	}
-
-	auto Context = std::make_shared<KTLSContext>(true);
-
-	if (!Context->SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true))
-		|| !Context->SetALPN(AcmeTlsAlpn))
-	{
-		kDebug(1, "cannot create challenge context: {}", Context->Error());
-		return nullptr;
-	}
-
-	return Context;
+	return ChallengeContext(Key, sDomain, sKeyAuthorization);
 
 } // CreateChallengeContext
 
@@ -701,7 +721,19 @@ bool KAcmeClient::DoAuthorization(const KURL& URL)
 	}
 	else
 	{
-		auto Challenge = CreateChallengeContext(sDomain, sKeyAuth, m_Options.iKeyLength);
+		// the challenge cert has the key type of the cert that is ordered
+		std::shared_ptr<KTLSContext> Challenge;
+
+		switch (m_Options.Keys)
+		{
+			case KeyType::RSA:
+				Challenge = CreateChallengeContext(sDomain, sKeyAuth, m_Options.iKeyLength);
+				break;
+
+			case KeyType::EC:
+				Challenge = CreateChallengeContext(sDomain, sKeyAuth, m_Options.Curve);
+				break;
+		}
 
 		if (!Challenge)
 		{

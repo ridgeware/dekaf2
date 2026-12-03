@@ -214,6 +214,13 @@ public:
 	/// @param iKeyLength key length for the challenge certificate's key
 	static std::shared_ptr<KTLSContext> CreateChallengeContext(KStringView sDomain, KStringView sKeyAuthorization, uint16_t iKeyLength = 2048);
 
+	/// create a server TLS context carrying a tls-alpn-01 challenge certificate
+	/// (RFC 8737) for sDomain with an EC key, with ALPN restricted to acme-tls/1
+	/// @param sDomain the domain under validation
+	/// @param sKeyAuthorization the challenge's key authorization (token.thumbprint)
+	/// @param Curve the curve for the challenge certificate's key
+	static std::shared_ptr<KTLSContext> CreateChallengeContext(KStringView sDomain, KStringView sKeyAuthorization, KECKey::Curve Curve);
+
 //------
 private:
 //------

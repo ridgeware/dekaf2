@@ -277,6 +277,11 @@ public:
 	/// For TLS and Quic streams: Get the Application Layer Protocol Negotiation after the TLS handshake
 	KStringView GetALPN();
 
+	/// For TLS and Quic streams: Get the name of the key exchange group negotiated in the TLS handshake,
+	/// e.g. "X25519MLKEM768" or "secp384r1", in the spelling of the TLS library.
+	/// @return the group name - empty before the handshake, without TLS, and with OpenSSL < 3.0
+	KStringView GetTLSGroup();
+
 	/// can we read from this stream? Returns with false after general timeout
 	bool IsReadReady()                           { return CheckIfReady(POLLIN,  m_Timeout, true); }
 	/// can we read from this stream? Returns with false after specified timeout

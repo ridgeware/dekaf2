@@ -2,9 +2,15 @@
 
 #include <dekaf2/net/tcp/ktcpserver.h>
 #include <dekaf2/net/tcp/ktcpstream.h>
+#include <dekaf2/net/tls/ktlsstream.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/net/util/kstreamoptions.h>
+#include <dekaf2/crypto/rsa/krsacert.h>
+#include <dekaf2/crypto/rsa/krsakey.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/core/format/kformat.h>
+
+#include <openssl/opensslv.h>
 
 #include <atomic>
 
@@ -80,6 +86,31 @@ protected:
 	}
 
 }; // KLocalEndServer
+
+/// answers a line with the key exchange group of its connection
+class KTLSGroupServer : public KTCPServer
+{
+
+public:
+
+	using KTCPServer::KTCPServer;
+
+protected:
+
+	virtual void Session(std::unique_ptr<KIOStreamSocket>& stream) override
+	{
+		stream->SetReaderRightTrim("\r\n");
+		stream->SetWriterEndOfLine("\r\n");
+
+		KString sLine;
+
+		if (stream->ReadLine(sLine))
+		{
+			stream->WriteLine(stream->GetTLSGroup()).Flush();
+		}
+	}
+
+}; // KTLSGroupServer
 
 } // end of anonymous namespace
 
@@ -213,5 +244,62 @@ TEST_CASE("KIOStreamSocket")
 		// gone with the connection
 		Stream.Disconnect();
 		CHECK ( Stream.GetLocalEndPoint().empty() == true );
+	}
+
+	SECTION("GetTLSGroup")
+	{
+		{
+			// no TLS: no group
+			KTCPStream Plain;
+			CHECK ( Plain.GetTLSGroup() == "" );
+		}
+
+		{
+			// TLS, but no handshake yet: no group
+			KTLSContext Client(false);
+			KTLSStream  Stream(Client, chrono::seconds(2));
+			CHECK ( Stream.GetTLSGroup() == "" );
+		}
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+		KRSAKey  Key(2048);
+		KRSACert Cert;
+		REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
+
+		KTLSGroupServer Server(0, true, 2);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		REQUIRE ( Server.Start(chrono::seconds(5), false) );
+
+		// a client that offers sGroup only - both ends of the connection name it
+		auto Negotiate = [&Server](KStringView sGroup)
+		{
+			KTLSContext Client(false);
+			REQUIRE ( Client.SetGroups(sGroup) == true );
+
+			KTLSStream Stream(Client, chrono::seconds(2));
+			REQUIRE ( Stream.Connect(KTCPEndPoint(kFormat("127.0.0.1:{}", Server.GetPort())), KStreamOptions(chrono::seconds(2))) == true );
+
+			Stream.SetReaderRightTrim("\r\n");
+			Stream.SetWriterEndOfLine("\r\n");
+			Stream.WriteLine("group").Flush();
+
+			KString sServerGroup;
+			CHECK ( Stream.ReadLine(sServerGroup) == true   );
+			CHECK ( Stream.GetTLSGroup()          == sGroup );
+			CHECK ( sServerGroup                  == sGroup );
+		};
+
+		Negotiate("secp384r1");
+
+		{
+			// a hybrid group with ML-KEM, if the TLS library has it
+			KTLSContext Probe(false);
+
+			if (Probe.SetGroups("X25519MLKEM768"))
+			{
+				Negotiate("X25519MLKEM768");
+			}
+		}
+#endif
 	}
 }

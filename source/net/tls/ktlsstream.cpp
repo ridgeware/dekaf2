@@ -159,9 +159,10 @@ bool KTLSStream::Handshake()
 		       ::BIO_number_written(::SSL_get_wbio(ssl)));
 
 		auto cipher = ::SSL_get_current_cipher(ssl);
-		kDebug(2, "TLS version: {}, cipher: {}",
+		kDebug(2, "TLS version: {}, cipher: {}, group: {}",
 		       ::SSL_CIPHER_get_version(cipher),
-		       ::SSL_CIPHER_get_name(cipher));
+		       ::SSL_CIPHER_get_name(cipher),
+		       GetTLSGroup());
 
 		auto compress  = ::SSL_get_current_compression(ssl);
 		auto expansion = ::SSL_get_current_expansion(ssl);

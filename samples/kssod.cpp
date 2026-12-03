@@ -95,7 +95,8 @@
 // host of --issuer, so the browser has to reach the pages under that address.
 // Browsers offer passkeys on https only, with the exception of http://localhost
 // (--notls), and they may refuse them on a page with a certificate that they do not
-// trust, as the self-signed one is.
+// trust, as the self-signed one is. A new passkey has a key on P-384 (ES384) where
+// the authenticator has that curve, and one on P-256 (ES256) otherwise.
 //
 // Without --demo, an empty database gets an administrator 'admin' without a
 // password, and every start prints a setup link for it until it has one. New
@@ -1625,6 +1626,11 @@ int main(int argc, char** argv)
 		PasskeyConfig.sRelyingPartyID   = KURL(sIssuer).Domain.get().ToLower();
 		PasskeyConfig.sRelyingPartyName = ServiceName();
 		PasskeyConfig.Origins           = { OriginOf(sIssuer) };
+		PasskeyConfig.Algorithms        =
+		{
+			KWebAuthn::Algorithm::ES384, KWebAuthn::Algorithm::ES256,
+			KWebAuthn::Algorithm::EdDSA, KWebAuthn::Algorithm::RS256
+		};
 
 		// passkey ceremonies in progress
 		PendingPasskeyStore PendingPasskeys;

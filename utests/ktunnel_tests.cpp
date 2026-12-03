@@ -6,6 +6,8 @@
 #include <dekaf2/net/tls/ktlsstream.h>
 #include <dekaf2/crypto/rsa/krsakey.h>
 #include <dekaf2/crypto/rsa/krsacert.h>
+#include <dekaf2/crypto/encoding/kencode.h>
+#include <dekaf2/data/json/kjson.h>
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/threading/primitives/kthreadsafe.h>
 #include <dekaf2/time/duration/kduration.h>
@@ -696,13 +698,105 @@ struct TunnelLoginResult
 	KString sClientError;
 	/// empty if the waiting side accepted the login, else its error
 	KString sWaitingError;
+	/// the key exchange of both sides after a login
+	KString sClientKeyExchange;
+	KString sWaitingKeyExchange;
 
 }; // TunnelLoginResult
 
 //-----------------------------------------------------------------------------
+/// changes to the two frames of the AES handshake that go unencrypted
+struct TunnelHandshakeChanges
+//-----------------------------------------------------------------------------
+{
+	using Change = std::function<void(KJSON&)>;
+
+	/// to the hello of the client
+	Change Hello;
+	/// to the hello-ack of the waiting side
+	Change Ack;
+
+}; // TunnelHandshakeChanges
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Stands between a client and the waiting tunnel side, and changes the frames
+/// of the handshake that go unencrypted, as somebody on the line could do it
+class TunnelHandshakeChanger : public KTCPServer
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+public:
+
+	TunnelHandshakeChanger(uint16_t iWaitingPort, TunnelHandshakeChanges Changes)
+	: KTCPServer(0, false, 4)
+	, m_Changes(std::move(Changes))
+	, m_iWaitingPort(iWaitingPort)
+	{
+	}
+
+	~TunnelHandshakeChanger()
+	{
+		// the session uses the members of this class
+		Stop();
+	}
+
+protected:
+
+	virtual void Session(std::unique_ptr<KIOStreamSocket>& Stream) override
+	{
+		KTCPStream Waiting(KTCPEndPoint(kFormat("127.0.0.1:{}", m_iWaitingPort)), KStreamOptions(chrono::seconds(5)));
+
+		if (!Waiting.Good())
+		{
+			return;
+		}
+
+		try
+		{
+			// the side that logs in masks its frames
+			Forward(*Stream, Waiting, true,  m_Changes.Hello);
+			Forward(Waiting, *Stream, false, m_Changes.Ack);
+
+			// A client that takes the changed handshake sends its password next.
+			// This waits for it, or for the client to give up.
+			KTunnel::Message Next;
+			Next.Read(*Stream);
+		}
+		catch (const std::exception& ex)
+		{
+			// one of the two sides closed the connection
+		}
+	}
+
+	static void Forward(KIOStreamSocket& From, KIOStreamSocket& To, bool bMask, const TunnelHandshakeChanges::Change& Change)
+	{
+		KTunnel::Message Frame;
+		Frame.Read(From);
+
+		auto oFrame = kjson::Parse(Frame.GetMessage());
+
+		if (Change)
+		{
+			Change(oFrame);
+		}
+
+		KTunnel::Message Changed(Frame.GetType(), Frame.GetChannel(), oFrame.dump());
+		Changed.Write(To, bMask);
+	}
+
+	TunnelHandshakeChanges m_Changes;
+	uint16_t               m_iWaitingPort;
+
+}; // TunnelHandshakeChanger
+
+//-----------------------------------------------------------------------------
 /// One login at a waiting tunnel side, without any connection through the tunnel.
-/// The tunnel ends again right after the login.
-TunnelLoginResult RunTunnelLogin(KTunnel::Config WaitingConfig, KTunnel::Config ClientConfig, KStringView sSecret = s_sTunnelSecret)
+/// The tunnel ends again right after the login. With Changes the client connects
+/// through a TunnelHandshakeChanger.
+TunnelLoginResult RunTunnelLogin(KTunnel::Config        WaitingConfig,
+                                 KTunnel::Config        ClientConfig,
+                                 KStringView            sSecret = s_sTunnelSecret,
+                                 TunnelHandshakeChanges Changes = TunnelHandshakeChanges{})
 //-----------------------------------------------------------------------------
 {
 	TunnelLoginResult Result;
@@ -716,7 +810,24 @@ TunnelLoginResult RunTunnelLogin(KTunnel::Config WaitingConfig, KTunnel::Config 
 		return Result;
 	}
 
-	std::unique_ptr<KIOStreamSocket> Link = std::make_unique<KTCPStream>(KTCPEndPoint(kFormat("127.0.0.1:{}", Exposed.GetPort())),
+	auto iLinkPort = Exposed.GetPort();
+
+	std::unique_ptr<TunnelHandshakeChanger> Changer;
+
+	if (Changes.Hello || Changes.Ack)
+	{
+		Changer = std::make_unique<TunnelHandshakeChanger>(Exposed.GetPort(), std::move(Changes));
+
+		if (!Changer->Start(chrono::seconds(5), false))
+		{
+			Result.sClientError = "cannot start the listener between the tunnel sides";
+			return Result;
+		}
+
+		iLinkPort = Changer->GetPort();
+	}
+
+	std::unique_ptr<KIOStreamSocket> Link = std::make_unique<KTCPStream>(KTCPEndPoint(kFormat("127.0.0.1:{}", iLinkPort)),
 	                                                                     KStreamOptions(chrono::seconds(5)));
 
 	if (!Link->Good())
@@ -739,12 +850,22 @@ TunnelLoginResult RunTunnelLogin(KTunnel::Config WaitingConfig, KTunnel::Config 
 
 	if (Client)
 	{
+		Result.sClientKeyExchange = Client->GetKeyExchange();
+
+		auto Waiting = Exposed.GetTunnel();
+
+		if (Waiting)
+		{
+			Result.sWaitingKeyExchange = Waiting->GetKeyExchange();
+		}
+
 		// the waiting side ends with an error when it loses the tunnel
 		State.bStopping = true;
 		Client.reset();
 	}
 
-	// waits for the session of the waiting side
+	// both wait for their sessions
+	Changer.reset();
 	Exposed.Stop();
 
 	Result.sWaitingError = State.sErrors;
@@ -890,6 +1011,268 @@ TEST_CASE("KTunnel AES handshake")
 		CHECK ( Result.sClientError  != "" );
 		CHECK ( Result.sWaitingError != "" );
 	}
+}
+
+TEST_CASE("KTunnel key exchange")
+{
+	// what a tunnel with the hybrid key exchange and one without it report
+	constexpr KStringView sHybrid  { "X25519+ML-KEM-1024" };
+	constexpr KStringView sClassic { "X25519" };
+
+	TunnelAESConfigs Configs;
+
+	// a waiting side that gets a password did not notice a problem with the handshake
+	std::atomic<bool> bAskedForPassword { false };
+
+	Configs.Waiting.AuthCallback = [&bAskedForPassword](KStringView sNode, KStringView sSecret)
+	{
+		bAskedForPassword = true;
+		return sSecret == s_sTunnelSecret;
+	};
+
+	SECTION("without payload encryption there is none")
+	{
+		KTunnel::Config Plain;
+		Plain.Secrets.insert(s_sTunnelSecret);
+
+		auto Result = RunTunnelLogin(Plain, Plain);
+
+		CHECK ( Result.sClientError        == "" );
+		CHECK ( Result.sClientKeyExchange  == "" );
+		CHECK ( Result.sWaitingKeyExchange == "" );
+	}
+
+	SECTION("a waiting side with X25519 alone, as a version without the hybrid exchange")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::Classic;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError        == ""       );
+		CHECK ( Result.sWaitingError       == ""       );
+		CHECK ( Result.sClientKeyExchange  == sClassic );
+		CHECK ( Result.sWaitingKeyExchange == sClassic );
+	}
+
+	SECTION("a client with X25519 alone, as a version without the hybrid exchange")
+	{
+		Configs.Client.KeyExchange = KTunnel::Config::Classic;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError        == ""       );
+		CHECK ( Result.sWaitingError       == ""       );
+		CHECK ( Result.sClientKeyExchange  == sClassic );
+		CHECK ( Result.sWaitingKeyExchange == sClassic );
+	}
+
+	SECTION("connections through a tunnel with X25519 alone")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::Classic;
+		Configs.Client.KeyExchange  = KTunnel::Config::Classic;
+
+		CHECK ( RunTunnelEndToEnd(false, 2, 256 * 1024, Configs.Waiting, Configs.Client) == "" );
+	}
+
+#if DEKAF2_HAS_MLKEM
+
+	SECTION("both sides take the hybrid exchange when they have it")
+	{
+		// PreferHybrid is the default of both
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError        == ""      );
+		CHECK ( Result.sWaitingError       == ""      );
+		CHECK ( Result.sClientKeyExchange  == sHybrid );
+		CHECK ( Result.sWaitingKeyExchange == sHybrid );
+	}
+
+	SECTION("both sides require the hybrid exchange")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::RequireHybrid;
+		Configs.Client.KeyExchange  = KTunnel::Config::RequireHybrid;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError        == ""      );
+		CHECK ( Result.sWaitingError       == ""      );
+		CHECK ( Result.sClientKeyExchange  == sHybrid );
+		CHECK ( Result.sWaitingKeyExchange == sHybrid );
+	}
+
+	SECTION("a client that requires the hybrid exchange sends no password to a side without it")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::Classic;
+		Configs.Client.KeyExchange  = KTunnel::Config::RequireHybrid;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError.contains("hybrid key exchange required") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("a waiting side that requires the hybrid exchange refuses a client without it")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::RequireHybrid;
+		Configs.Client.KeyExchange  = KTunnel::Config::Classic;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError != "" );
+		CHECK ( Result.sWaitingError.contains("hybrid key exchange required") );
+		CHECK ( bAskedForPassword   == false );
+	}
+
+	SECTION("frames that pass unchanged through the listener in between")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Hello = [](KJSON& oHello) {};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		// the listener in between does not forward the password, so the login does
+		// not complete - but the client went on to send it
+		CHECK ( Result.sClientError.contains("hybrid")    == false );
+		CHECK ( Result.sClientError.contains("signature") == false );
+		CHECK ( Result.sClientError != "" );
+	}
+
+	SECTION("an offer that was removed on the way")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Hello = [](KJSON& oHello)
+		{
+			oHello.erase("kem");
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError.contains("downgrade") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("an offer that was removed on the way, and the mark of the waiting side as well")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Hello = [](KJSON& oHello)
+		{
+			oHello.erase("kem");
+		};
+		Changes.Ack = [](KJSON& oAck)
+		{
+			oAck["n_s"] = KEncode::Base64(KString(16, 'n'));
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError.contains("signature INVALID") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("a hybrid answer that was changed into one for X25519 alone")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Ack = [](KJSON& oAck)
+		{
+			oAck["ver"] = 2;
+			oAck.erase("kem");
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError.contains("signature INVALID") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("a ciphertext that was changed on the way")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Ack = [](KJSON& oAck)
+		{
+			auto sCiphertext = KDecode::Base64(kjson::GetStringRef(kjson::GetObjectRef(oAck, "kem"), "ct"));
+			sCiphertext[100] ^= 0x01;
+			oAck["kem"]["ct"] = KEncode::Base64(sCiphertext, false);
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError.contains("signature INVALID") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("a key of somebody else in the offer")
+	{
+		KMLKEM Other(KMLKEM::MLKEM1024);
+		auto   sOtherKey = Other.GetPublicKeyRaw();
+		REQUIRE ( sOtherKey.size() == 1568 );
+
+		TunnelHandshakeChanges Changes;
+		Changes.Hello = [&sOtherKey](KJSON& oHello)
+		{
+			oHello["kem"]["ek"] = KEncode::Base64(sOtherKey, false);
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError.contains("signature INVALID") );
+		CHECK ( Result.sWaitingError != "" );
+		CHECK ( bAskedForPassword    == false );
+	}
+
+	SECTION("an offer with bytes that are no key")
+	{
+		TunnelHandshakeChanges Changes;
+		Changes.Hello = [](KJSON& oHello)
+		{
+			oHello["kem"]["ek"] = KEncode::Base64(KString(1568, '\xff'), false);
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, s_sTunnelSecret, Changes);
+
+		CHECK ( Result.sClientError != "" );
+		CHECK ( Result.sWaitingError.contains("malformed hello") );
+		CHECK ( bAskedForPassword   == false );
+	}
+
+#else // no ML-KEM in this build
+
+	SECTION("without ML-KEM both sides take X25519 alone")
+	{
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError        == ""       );
+		CHECK ( Result.sWaitingError       == ""       );
+		CHECK ( Result.sClientKeyExchange  == sClassic );
+		CHECK ( Result.sWaitingKeyExchange == sClassic );
+	}
+
+	SECTION("without ML-KEM a client that requires the hybrid exchange does not log in")
+	{
+		Configs.Client.KeyExchange = KTunnel::Config::RequireHybrid;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError.contains("hybrid key exchange required") );
+		CHECK ( bAskedForPassword == false );
+	}
+
+	SECTION("without ML-KEM a waiting side that requires the hybrid exchange takes no login")
+	{
+		Configs.Waiting.KeyExchange = KTunnel::Config::RequireHybrid;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError != "" );
+		CHECK ( Result.sWaitingError.contains("hybrid key exchange required") );
+		CHECK ( bAskedForPassword   == false );
+	}
+
+#endif // DEKAF2_HAS_MLKEM
 }
 #endif
 

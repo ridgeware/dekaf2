@@ -1459,6 +1459,26 @@ KString KTunnel::GetLoginNode() const
 } // KTunnel::GetLoginNode
 
 //-----------------------------------------------------------------------------
+KStringView KTunnel::GetKeyExchange() const noexcept
+//-----------------------------------------------------------------------------
+{
+	switch (m_Exchange.load(std::memory_order_relaxed))
+	{
+		case Exchange::Classic:
+			return "X25519";
+
+		case Exchange::Hybrid:
+			return "X25519+ML-KEM-1024";
+
+		case Exchange::None:
+			break;
+	}
+
+	return {};
+
+} // KTunnel::GetKeyExchange
+
+//-----------------------------------------------------------------------------
 void KTunnel::ReadMessage(Message& message)
 //-----------------------------------------------------------------------------
 {
@@ -1605,6 +1625,167 @@ KString BuildHandshakeTranscript(KStringView sEpubClient,
 	return sTranscript;
 }
 
+// The hybrid key exchange adds a key encapsulation with ML-KEM-1024 to the X25519
+// exchange of the v2 handshake. The client sends an encapsulation key with its
+// hello ("kem": { "alg", "ek" }), which a waiting side without the hybrid exchange
+// does not look at. A waiting side with it answers with the version 3 and with the
+// ciphertext ("kem": { "alg", "ct" }), signs a transcript with the values of both
+// exchanges, and both sides derive the payload keys from both shared secrets.
+
+// the KEM of the hybrid key exchange, as the handshake frames name it
+constexpr KStringView s_sHybridKEM { "ML-KEM-1024" };
+
+// A waiting side that has the hybrid key exchange, but got a hello without an offer
+// for it, ends the nonce of its v2 hello-ack with these bytes. The nonce is signed,
+// so a client that did send the offer sees that it was removed on the way, and does
+// not go on with X25519 alone. TLS 1.3 protects its version negotiation in the same
+// way, with the last bytes of the server random.
+constexpr KStringView s_sNoHybridOffer { "ktunnel\x02" };
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// The ML-KEM part of the hybrid key exchange. In a build without ML-KEM it
+/// creates no key and takes none, and the handshake stays with X25519.
+class HybridKEM
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//----------
+public:
+//----------
+
+	/// @return true if this build has ML-KEM
+	static constexpr bool IsAvailable()
+	{
+#if DEKAF2_HAS_MLKEM
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	/// the part of the client: creates the key pair for one handshake
+	/// @return its encapsulation key, empty if there is none
+	KString CreateKey()
+	{
+#if DEKAF2_HAS_MLKEM
+		if (m_Key.Generate(KMLKEM::MLKEM1024))
+		{
+			return m_Key.GetPublicKeyRaw();
+		}
+#endif
+		return {};
+	}
+
+	/// the part of the client: opens the ciphertext of the waiting side
+	/// @return the shared secret, empty on error
+	KString Decapsulate(KStringView sCiphertext) const
+	{
+#if DEKAF2_HAS_MLKEM
+		return m_Key.Decapsulate(sCiphertext);
+#else
+		return {};
+#endif
+	}
+
+	/// the part of the waiting side: creates a shared secret for the key of a client
+	/// @return false if sEncapsulationKey is no key of ML-KEM-1024
+	static bool Encapsulate(KStringView sEncapsulationKey, KString& sCiphertext, KString& sShared)
+	{
+#if DEKAF2_HAS_MLKEM
+		KMLKEM Peer;
+
+		if (Peer.CreateFromRaw(sEncapsulationKey, KMLKEM::MLKEM1024))
+		{
+			auto Result = Peer.Encapsulate();
+			sCiphertext = std::move(Result.sCiphertext);
+			sShared     = std::move(Result.sSharedSecret);
+		}
+
+		return sShared.size() == 32;
+#else
+		return false;
+#endif
+	}
+
+//----------
+private:
+//----------
+
+#if DEKAF2_HAS_MLKEM
+	KMLKEM m_Key;
+#endif
+
+}; // HybridKEM
+
+//-----------------------------------------------------------------------------
+/// appends a field with its size in front (32 bits, MSB first), so that the
+/// fields of a transcript cannot run into each other
+void AppendField(KString& sTranscript, KStringView sField)
+//-----------------------------------------------------------------------------
+{
+	auto iSize = sField.size();
+
+	for (int iShift = 24; iShift >= 0; iShift -= 8)
+	{
+		sTranscript.push_back(static_cast<char>((iSize >> iShift) & 0xff));
+	}
+
+	sTranscript.append(sField);
+
+} // AppendField
+
+//-----------------------------------------------------------------------------
+/// The byte string that the waiting side signs in a handshake with the hybrid
+/// key exchange, and whose digest goes into the key derivation. It holds every
+/// public value of the handshake.
+KString BuildHybridTranscript(KStringView sEpubClient,
+                              KStringView sEpubServer,
+                              KStringView sNonceClient,
+                              KStringView sNonceServer,
+                              KStringView sNode,
+                              KStringView sEncapsulationKey,
+                              KStringView sCiphertext,
+                              KStringView sIdentity)
+//-----------------------------------------------------------------------------
+{
+	KString sTranscript;
+	sTranscript.reserve(11 + 9 * 4 + 32 + 32 + 16 + 16 + sNode.size() + s_sHybridKEM.size()
+	                    + sEncapsulationKey.size() + sCiphertext.size() + sIdentity.size());
+	sTranscript.append("ktunnel-v3");
+	sTranscript.push_back('\0');
+	AppendField(sTranscript, sEpubClient);
+	AppendField(sTranscript, sEpubServer);
+	AppendField(sTranscript, sNonceClient);
+	AppendField(sTranscript, sNonceServer);
+	AppendField(sTranscript, sNode);
+	AppendField(sTranscript, s_sHybridKEM);
+	AppendField(sTranscript, sEncapsulationKey);
+	AppendField(sTranscript, sCiphertext);
+	AppendField(sTranscript, sIdentity);
+	return sTranscript;
+
+} // BuildHybridTranscript
+
+//-----------------------------------------------------------------------------
+/// derives the payload keys of the hybrid key exchange from the shared secrets
+/// of both exchanges, with the digest of the transcript as the salt
+void DeriveHybridKeys(KStringView sTranscript,
+                      KStringView sKEMShared,
+                      KStringView sX25519Shared,
+                      KString&    sKeyC2S,
+                      KString&    sKeyS2C)
+//-----------------------------------------------------------------------------
+{
+	// the secret of ML-KEM comes first, as in the hybrid groups of TLS 1.3
+	KString sIKM(sKEMShared);
+	sIKM += sX25519Shared;
+
+	auto sPRK = KHKDF::Extract(KSHA384(sTranscript).Digest(), sIKM, KHKDF::SHA384);
+	sKeyC2S   = KHKDF::Expand(sPRK, "ktunnel-v3 c2s", 32, KHKDF::SHA384);
+	sKeyS2C   = KHKDF::Expand(sPRK, "ktunnel-v3 s2c", 32, KHKDF::SHA384);
+
+} // DeriveHybridKeys
+
 } // anonymous namespace
 
 //-----------------------------------------------------------------------------
@@ -1656,6 +1837,22 @@ void KTunnel::SetupEncryption (KStringView sNode)
 	KString sEpubClient  = EphClient.GetPublicKeyRaw();
 	KString sNonceClient = kGetRandom(16);
 
+	// the offer for the hybrid key exchange, unless the configuration asks
+	// for X25519 alone: an encapsulation key of ML-KEM-1024
+	HybridKEM KEM;
+	KString   sEncapsulationKey;
+
+	if (m_Config.KeyExchange != Config::Classic)
+	{
+		sEncapsulationKey = KEM.CreateKey();
+	}
+
+	if (sEncapsulationKey.empty() && m_Config.KeyExchange == Config::RequireHybrid)
+	{
+		throw KError("v2 handshake: hybrid key exchange required, but dekaf2 was built without ML-KEM "
+		             "(OpenSSL >= 3.5 required)");
+	}
+
 	// 2) Send hello frame (plaintext JSON, type Login for wire-compat).
 	KJSON oHello {
 		{ "ver",  2 },
@@ -1664,6 +1861,15 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		{ "n_c",  KEncode::Base64(sNonceClient) },
 		{ "node", sNode }
 	};
+
+	if (!sEncapsulationKey.empty())
+	{
+		oHello["kem"] = KJSON {
+			{ "alg", s_sHybridKEM },
+			{ "ek",  KEncode::Base64(sEncapsulationKey, false) }
+		};
+	}
+
 	WriteMessage(Message(Message::Login, 0, oHello.dump()));
 
 	// 3) Receive hello-ack (plaintext, server-signed).
@@ -1677,7 +1883,13 @@ void KTunnel::SetupEncryption (KStringView sNode)
 	}
 
 	KJSON oAck = kjson::Parse(Ack.GetMessage());
-	if (!oAck.is_object() || kjson::GetUInt(oAck, "ver") != 2 ||
+
+	// a waiting side that takes the offer for the hybrid key exchange answers
+	// with the version 3
+	auto iAckVersion = oAck.is_object() ? kjson::GetUInt(oAck, "ver") : 0;
+	bool bHybrid     = iAckVersion == 3 && !sEncapsulationKey.empty();
+
+	if ((iAckVersion != 2 && !bHybrid) ||
 	    kjson::GetStringRef(oAck, "kind") != "hello-ack")
 	{
 		throw KError("v2 handshake: malformed hello-ack (legacy peer or wire-protocol mismatch)");
@@ -1694,6 +1906,19 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		throw KError("v2 handshake: malformed crypto fields in hello-ack");
 	}
 
+	KString sCiphertext;
+
+	if (bHybrid)
+	{
+		auto& oKEM  = kjson::GetObjectRef(oAck, "kem");
+		sCiphertext = KDecode::Base64(kjson::GetStringRef(oKEM, "ct"));
+
+		if (kjson::GetStringRef(oKEM, "alg") != s_sHybridKEM || sCiphertext.empty())
+		{
+			throw KError("v2 handshake: malformed hello-ack (no ciphertext of the hybrid key exchange)");
+		}
+	}
+
 	// 4) Verify the Ed25519 signature over the transcript. This is
 	//    the only thing standing between us and an active TLS MITM, so
 	//    we verify *before* we touch the trust callback or derive any
@@ -1704,8 +1929,11 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		throw KError("v2 handshake: malformed server identity public key");
 	}
 
-	auto sTranscript = BuildHandshakeTranscript(sEpubClient, sEpubServer,
-	                                            sNonceClient, sNonceServer, sNode);
+	auto sTranscript = bHybrid
+		? BuildHybridTranscript(sEpubClient, sEpubServer, sNonceClient, sNonceServer, sNode,
+		                        sEncapsulationKey, sCiphertext, sIpubServer)
+		: BuildHandshakeTranscript(sEpubClient, sEpubServer,
+		                           sNonceClient, sNonceServer, sNode);
 
 	KEd25519Verify Verifier;
 	if (!Verifier.Verify(ServerIdentityPub, sTranscript, sSig))
@@ -1713,6 +1941,23 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		throw KError(kFormat("v2 handshake: server identity signature INVALID for {} "
 		                     "(possible MITM, refusing to send credentials)",
 		                     GetEndPointAddress()));
+	}
+
+	if (!bHybrid && !sEncapsulationKey.empty())
+	{
+		// this side offered the hybrid key exchange, and the answer is X25519 alone
+		if (sNonceServer.ends_with(s_sNoHybridOffer))
+		{
+			throw KError(kFormat("v2 handshake: {} has the hybrid key exchange, but did not get the offer of this side "
+			                     "(removed on the way, possible downgrade attack)",
+			                     GetEndPointAddress()));
+		}
+
+		if (m_Config.KeyExchange == Config::RequireHybrid)
+		{
+			throw KError(kFormat("v2 handshake: hybrid key exchange required, but {} does not have it",
+			                     GetEndPointAddress()));
+		}
 	}
 
 	// 5) Trust check: ask the embedder if it knows / accepts this
@@ -1740,10 +1985,27 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		throw KError("v2 handshake: ECDH derive failed");
 	}
 
-	KString sSalt   = sNonceClient + sNonceServer;
-	KString sPRK    = KHKDF::Extract(sSalt, sShared);
-	KString sKeyC2S = KHKDF::Expand(sPRK, "ktunnel-v2 c2s", 32);
-	KString sKeyS2C = KHKDF::Expand(sPRK, "ktunnel-v2 s2c", 32);
+	KString sKeyC2S;
+	KString sKeyS2C;
+
+	if (bHybrid)
+	{
+		auto sKEMShared = KEM.Decapsulate(sCiphertext);
+
+		if (sKEMShared.size() != 32)
+		{
+			throw KError("v2 handshake: ML-KEM decapsulation failed");
+		}
+
+		DeriveHybridKeys(sTranscript, sKEMShared, sShared, sKeyC2S, sKeyS2C);
+	}
+	else
+	{
+		KString sSalt = sNonceClient + sNonceServer;
+		KString sPRK  = KHKDF::Extract(sSalt, sShared);
+		sKeyC2S       = KHKDF::Expand(sPRK, "ktunnel-v2 c2s", 32);
+		sKeyS2C       = KHKDF::Expand(sPRK, "ktunnel-v2 s2c", 32);
+	}
 
 	if (sKeyC2S.size() != 32 || sKeyS2C.size() != 32)
 	{
@@ -1781,8 +2043,10 @@ void KTunnel::SetupEncryption (KStringView sNode)
 		Tunnel->Decryptor->SetAutoIncrementNonceAsIV();
 	}
 
-	kDebug(1, "v2 handshake (client) ok for {}, server fingerprint {}",
-	       sHostPort, sFingerprint);
+	m_Exchange = bHybrid ? Exchange::Hybrid : Exchange::Classic;
+
+	kDebug(1, "v2 handshake (client) ok for {}, server fingerprint {}, key exchange {}",
+	       sHostPort, sFingerprint, GetKeyExchange());
 
 } // SetupEncryption (client)
 
@@ -1843,8 +2107,52 @@ bool KTunnel::SetupEncryption (Message& HelloFrame, KStringRef& sOutNode)
 	KString sNonceServer = kGetRandom(16);
 	KString sIpubServer  = m_Config.ServerIdentity->GetPublicKeyRaw();
 
-	auto sTranscript = BuildHandshakeTranscript(sEpubClient, sEpubServer,
-	                                            sNonceClient, sNonceServer, sOutNode);
+	// the hybrid key exchange, if the client offers it and this side has it
+	KString sEncapsulationKey;
+	KString sCiphertext;
+	KString sKEMShared;
+	bool    bHybrid { false };
+
+	if (m_Config.KeyExchange != Config::Classic && HybridKEM::IsAvailable())
+	{
+		auto& oKEM = kjson::GetObjectRef(oHello, "kem");
+
+		if (kjson::GetStringRef(oKEM, "alg") == s_sHybridKEM)
+		{
+			sEncapsulationKey = KDecode::Base64(kjson::GetStringRef(oKEM, "ek"));
+
+			if (!HybridKEM::Encapsulate(sEncapsulationKey, sCiphertext, sKEMShared))
+			{
+				throw KError("v2 handshake: malformed hello (no key of ML-KEM-1024)");
+			}
+
+			bHybrid = true;
+		}
+		else
+		{
+			// no offer, or one for a KEM that this side does not have: the answer is
+			// X25519 alone, and it says that this side would have had the hybrid exchange
+			sNonceServer.replace(sNonceServer.size() - s_sNoHybridOffer.size(), s_sNoHybridOffer.size(), s_sNoHybridOffer);
+		}
+	}
+
+	if (!bHybrid && m_Config.KeyExchange == Config::RequireHybrid)
+	{
+		if (!HybridKEM::IsAvailable())
+		{
+			throw KError("v2 handshake: hybrid key exchange required, but dekaf2 was built without ML-KEM "
+			             "(OpenSSL >= 3.5 required)");
+		}
+
+		throw KError(kFormat("v2 handshake: hybrid key exchange required, but {} (node '{}') does not offer it",
+		                     GetEndPointAddress(), sOutNode));
+	}
+
+	auto sTranscript = bHybrid
+		? BuildHybridTranscript(sEpubClient, sEpubServer, sNonceClient, sNonceServer, sOutNode,
+		                        sEncapsulationKey, sCiphertext, sIpubServer)
+		: BuildHandshakeTranscript(sEpubClient, sEpubServer,
+		                           sNonceClient, sNonceServer, sOutNode);
 
 	KEd25519Sign Signer;
 	KString sSig = Signer.Sign(*m_Config.ServerIdentity, sTranscript);
@@ -1854,13 +2162,22 @@ bool KTunnel::SetupEncryption (Message& HelloFrame, KStringRef& sOutNode)
 	}
 
 	KJSON oAck {
-		{ "ver",  2 },
+		{ "ver",  bHybrid ? 3 : 2 },
 		{ "kind", "hello-ack" },
 		{ "epub", KEncode::Base64(sEpubServer)  },
 		{ "n_s",  KEncode::Base64(sNonceServer) },
 		{ "ipub", KEncode::Base64(sIpubServer)  },
 		{ "sig",  KEncode::Base64(sSig)         }
 	};
+
+	if (bHybrid)
+	{
+		oAck["kem"] = KJSON {
+			{ "alg", s_sHybridKEM },
+			{ "ct",  KEncode::Base64(sCiphertext, false) }
+		};
+	}
+
 	WriteMessage(Message(Message::Login, 0, oAck.dump()));
 
 	// ECDH + HKDF (mirror of the client side).
@@ -1870,10 +2187,20 @@ bool KTunnel::SetupEncryption (Message& HelloFrame, KStringRef& sOutNode)
 		throw KError("v2 handshake: ECDH derive failed");
 	}
 
-	KString sSalt   = sNonceClient + sNonceServer;
-	KString sPRK    = KHKDF::Extract(sSalt, sShared);
-	KString sKeyC2S = KHKDF::Expand(sPRK, "ktunnel-v2 c2s", 32);
-	KString sKeyS2C = KHKDF::Expand(sPRK, "ktunnel-v2 s2c", 32);
+	KString sKeyC2S;
+	KString sKeyS2C;
+
+	if (bHybrid)
+	{
+		DeriveHybridKeys(sTranscript, sKEMShared, sShared, sKeyC2S, sKeyS2C);
+	}
+	else
+	{
+		KString sSalt = sNonceClient + sNonceServer;
+		KString sPRK  = KHKDF::Extract(sSalt, sShared);
+		sKeyC2S       = KHKDF::Expand(sPRK, "ktunnel-v2 c2s", 32);
+		sKeyS2C       = KHKDF::Expand(sPRK, "ktunnel-v2 s2c", 32);
+	}
 
 	if (sKeyC2S.size() != 32 || sKeyS2C.size() != 32)
 	{
@@ -1910,8 +2237,10 @@ bool KTunnel::SetupEncryption (Message& HelloFrame, KStringRef& sOutNode)
 		Tunnel->Decryptor->SetAutoIncrementNonceAsIV();
 	}
 
-	kDebug(1, "v2 handshake (server) ok for node '{}' from {}",
-	       sOutNode, GetEndPointAddress());
+	m_Exchange = bHybrid ? Exchange::Hybrid : Exchange::Classic;
+
+	kDebug(1, "v2 handshake (server) ok for node '{}' from {}, key exchange {}",
+	       sOutNode, GetEndPointAddress(), GetKeyExchange());
 
 	return true;
 

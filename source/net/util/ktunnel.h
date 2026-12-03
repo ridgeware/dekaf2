@@ -51,6 +51,7 @@
 #include <dekaf2/crypto/ec/kx25519.h>       // pulls DEKAF2_HAS_X25519 — the v2 AES handshake needs both,
                                             // and including it here avoids a chicken-and-egg with the
                                             // matching #if guards in ktunnel.cpp
+#include <dekaf2/crypto/pqc/kmlkem.h>       // DEKAF2_HAS_MLKEM for the hybrid key exchange
 #include <dekaf2/web/url/kurl.h>
 #include <dekaf2/threading/primitives/kthreadsafe.h>
 #include <dekaf2/threading/execution/kthreads.h>
@@ -141,6 +142,17 @@ public:
 	struct DEKAF2_PUBLIC Config
 	//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 	{
+		/// the key exchange of the AES handshake, see KeyExchange
+		enum KeyExchangeMode : uint8_t
+		{
+			/// X25519 alone
+			Classic,
+			/// X25519 and ML-KEM-1024 with a peer that has it, else X25519 alone
+			PreferHybrid,
+			/// X25519 and ML-KEM-1024, a peer without it gets no tunnel
+			RequireHybrid
+		};
+
 		/// a list of accepted secrets (strings); in AES mode these also serve
 		/// as the set of pre-shared keys that can decrypt the Login frame
 		KUnorderedSet<KString> Secrets;
@@ -161,6 +173,13 @@ public:
 		std::size_t            iMaxTunneledConnections { 100 };
 		/// encode payload with AES (and engage the v2 X25519+Ed25519 handshake)?
 		bool                   bAESPayload    { false };
+		/// The key exchange of the AES handshake. The hybrid exchange derives the payload
+		/// keys from X25519 and from ML-KEM-1024 (FIPS 203), so that a recorded tunnel
+		/// stays closed also to an attacker who later breaks one of the two. A peer of a
+		/// version without the hybrid exchange, and a dekaf2 built without ML-KEM
+		/// (OpenSSL < 3.5), take X25519 alone: PreferHybrid accepts that, RequireHybrid
+		/// ends the handshake. GetKeyExchange() tells what a tunnel runs with.
+		KeyExchangeMode        KeyExchange    { PreferHybrid };
 
 #if DEKAF2_HAS_ED25519
 		/// Server-side identity key (Ed25519). REQUIRED on the *waiting*
@@ -568,6 +587,13 @@ public:
 	/// before the login frame has been processed. Thread-safe.
 	KString      GetLoginNode       () const;
 
+	/// Returns the key exchange that the AES handshake of this tunnel ran
+	/// with: "X25519", or "X25519+ML-KEM-1024" for the hybrid exchange.
+	/// Empty without payload encryption, and on the waiting side before
+	/// the handshake. Thread-safe.
+	DEKAF2_NODISCARD
+	KStringView  GetKeyExchange     () const noexcept;
+
 #if DEKAF2_HAS_ED25519
 	/// Format an Ed25519 (or any 32-byte) raw public key as a colon-
 	/// separated lowercase-hex SHA-256 fingerprint (95 chars: 32 bytes
@@ -637,6 +663,9 @@ protected:
 	/// untrusted identity, etc.) so the operator sees a noisy error
 	/// instead of a 15-second silent timeout. Does NOT send the auth
 	/// frame — Login() does that with the now-active session keys.
+	/// With the hybrid key exchange (Config::KeyExchange) the hello carries
+	/// an encapsulation key of ML-KEM-1024, and the keys come from both
+	/// exchanges with HKDF-SHA384.
 	void SetupEncryption (KStringView sNode);
 
 	/// Run the server-side half of the v2 AES handshake. The hello
@@ -665,6 +694,9 @@ private:
 		std::unique_ptr<KBlockCipher>    Decryptor;
 	};
 
+	/// what the AES handshake of this tunnel ran with
+	enum class Exchange : uint8_t { None, Classic, Hybrid };
+
 	Config                 m_Config;
 	KThreadSafe<TunnelEnv> m_Tunnel;
 	/// messages waiting to go out through the tunnel, filled by any thread,
@@ -685,6 +717,7 @@ private:
 	/// cumulative Data-frame payload byte counters for this tunnel
 	std::atomic<uint64_t>  m_iBytesRx      { 0 };
 	std::atomic<uint64_t>  m_iBytesTx      { 0 };
+	std::atomic<Exchange>  m_Exchange      { Exchange::None };
 	bool                   m_bWaitForLogin { false };
 	bool                   m_bMaskTx       { false };
 

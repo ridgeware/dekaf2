@@ -63,7 +63,8 @@
 //   * signing  : the private key that signs the tokens is persisted as PEM
 //                (--signkey), so tokens stay verifiable across restarts. A new
 //                key is an EC key on P-384, which signs ES384. A key file with
-//                an EC key on P-256 signs ES256, one with an RSA key RS256. The
+//                an EC key on P-256 signs ES256, one with an EC key on P-521
+//                ES512, and one with an RSA key RS256. The
 //                key id is the thumbprint of the key: when the key file is
 //                lost or replaced, the new key has a new id, and the relying
 //                parties ask for the keys again.
@@ -836,7 +837,7 @@ int main(int argc, char** argv)
 		                                        kFormat("{}://localhost:{}", !bNoTLS ? "https" : "http", Settings.iPort));
 		KString  sName                = Options("name <text>           : the name of this sign-in service, as its pages, its mails, the authenticator apps and the passkeys show it (default kssod) - choose it before the first users set up an authenticator app or a passkey, those keep the name they were set up with", "");
 		KString  sDB                  = Options("db <path>             : SQLite database file", kFormat("{}/kssod.sqlite", sConfigDir));
-		KString  sKeyFile             = Options("signkey <path>        : token signing key (PEM): an EC key on P-384 or P-256 (ES384, ES256) or an RSA key (RS256); a key on P-384 is generated if missing", kFormat("{}/kssod.key", sConfigDir));
+		KString  sKeyFile             = Options("signkey <path>        : token signing key (PEM): an EC key on P-384, P-256 or P-521 (ES384, ES256, ES512) or an RSA key (RS256); a key on P-384 is generated if missing", kFormat("{}/kssod.key", sConfigDir));
 		KString  sSpoolDir            = Options("spool <dir>           : mail spool directory - undeliverable mail waits here and survives restarts", kFormat("{}/spool", sConfigDir));
 		Settings.iMaxConnections      = Options("n <max>               : max parallel connections (default 25)", 25);
 //		Settings.iMaxKeepaliveRounds  = Options("keepalive <maxrounds> : max keepalive rounds (default 10, 0 == off)", 10);
@@ -1207,7 +1208,7 @@ int main(int argc, char** argv)
 		{
 			if (!SigningKey.CreateFromPEM(kReadAll(sKeyFile)))
 			{
-				KErr.FormatLine("kssod: {} holds no token signing key - it has to be a private RSA key, or a private EC key on P-256 or P-384", sKeyFile);
+				KErr.FormatLine("kssod: {} holds no token signing key - it has to be a private RSA key, or a private EC key on P-256, P-384 or P-521", sKeyFile);
 				return 1;
 			}
 

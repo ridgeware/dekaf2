@@ -58,6 +58,7 @@
 #include <dekaf2/threading/execution/kparallel.h>
 #include <dekaf2/io/streams/kmodifyingstreambuf.h>
 #include <dekaf2/net/address/kresolve.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
 
 using namespace DEKAF2_NAMESPACE_NAME;
@@ -1071,6 +1072,12 @@ int kurl::Main (int argc, char** argv)
 		// load default config if not already done..
 		LoadConfig();
 	}
+
+	// the TLS and QUIC clients of this process take the key exchange groups of
+	// OpenSSL, not those of a TLS policy of the system: the list of OpenSSL has the
+	// hybrid group X25519MLKEM768. An OpenSSL before 3.5 does not know the name
+	// DEFAULT and keeps its groups.
+	KTLSContext::SetDefaultGroups("DEFAULT");
 
 	m_RequestList.Add(std::move(BuildMRQ));
 	m_RequestList.CreateRequestList(m_Config.iRepeat);

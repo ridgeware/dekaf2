@@ -144,18 +144,8 @@ KString KAcmeClient::JWKThumbprint(const KRSAKey& Key)
 KString KAcmeClient::JWKThumbprint(const KECKey& Key)
 //-----------------------------------------------------------------------------
 {
-	auto jJWK = Key.GetPublicJWK();
-
-	if (jJWK.empty())
-	{
-		return {};
-	}
-
 	// the thumbprint is a SHA-256 for every curve (RFC 8555 section 8.1)
-	auto sCanonical = kFormat(R"({{"crv":"{}","kty":"EC","x":"{}","y":"{}"}})",
-	                          jJWK["crv"].String(), jJWK["x"].String(), jJWK["y"].String());
-
-	return KBase64Url::Encode(KSHA256(sCanonical).Digest());
+	return Key.GetJWKThumbprint();
 
 } // JWKThumbprint
 

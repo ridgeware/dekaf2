@@ -291,6 +291,13 @@ public:
 	DEKAF2_NODISCARD
 	KJSON GetPublicJWK() const;
 
+	/// The JWK thumbprint of the public key (RFC 7638): the base64url-encoded
+	/// SHA-256 of the canonical form of GetPublicJWK(). It identifies the key,
+	/// and serves as a key id that changes with the key.
+	/// @return the thumbprint, or an empty string if no key is set
+	DEKAF2_NODISCARD
+	KString GetJWKThumbprint() const;
+
 	/// Export the public key as a JWK (JSON Web Key) suitable for a JWKS
 	/// document: { "kty":"EC", "crv":"P-256", "x":..., "y":..., "kid":..., "alg":..., "use":"sig" }.
 	/// The coordinates are base64url-encoded big-endian (JWK spec).

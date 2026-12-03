@@ -44,6 +44,7 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/crypto/encoding/kbase64.h>
+#include <dekaf2/crypto/hash/kmessagedigest.h>
 #include <dekaf2/core/types/bits/kunique_deleter.h>
 #include <dekaf2/crypto/hash/bits/kdigest.h>
 #include <openssl/evp.h>
@@ -690,6 +691,26 @@ KJSON KECKey::GetPublicJWK() const
 	};
 
 } // GetPublicJWK
+
+//-----------------------------------------------------------------------------
+KString KECKey::GetJWKThumbprint() const
+//-----------------------------------------------------------------------------
+{
+	auto jJWK = GetPublicJWK();
+
+	if (jJWK.empty())
+	{
+		return {};
+	}
+
+	// RFC 7638: SHA-256 over the canonical JWK - only the key parameters, keys in
+	// lexicographic order, no whitespace. The digest is SHA-256 for every curve.
+	auto sCanonical = kFormat(R"({{"crv":"{}","kty":"EC","x":"{}","y":"{}"}})",
+	                          jJWK["crv"].String(), jJWK["x"].String(), jJWK["y"].String());
+
+	return KBase64Url::Encode(KSHA256(sCanonical).Digest());
+
+} // GetJWKThumbprint
 
 //-----------------------------------------------------------------------------
 KJSON KECKey::GetPublicJWK(KStringView sKid, KStringView sAlg) const

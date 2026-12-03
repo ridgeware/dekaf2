@@ -449,6 +449,28 @@ TEST_CASE("KECKey")
 		CHECK ( jJWK["d"]   == "a509rS4bjBwFsZh1tmWfTeI8O2Z78pe6mqR3QHhxN9iW1XJOTHCoJfhyyepg0u31" );
 	}
 
+	SECTION("JWK thumbprint (RFC 7638)")
+	{
+		// no key, no thumbprint
+		CHECK ( KECKey().GetJWKThumbprint() == "" );
+
+		// The expected values are the SHA-256 of {"crv":..,"kty":"EC","x":..,"y":..},
+		// computed with another implementation. The key of RFC 7517 Appendix A.2:
+		KECKey Key256;
+		REQUIRE ( Key256.CreateFromJWK(KJSON {
+			{ "kty", "EC"    },
+			{ "crv", "P-256" },
+			{ "x"  , "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4" },
+			{ "y"  , "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM" }
+		}) );
+		CHECK ( Key256.GetJWKThumbprint() == "cn-I_WNMClehiVp51i_0VpOENW1upEerA8sEam5hn-s" );
+
+		// the key of RFC 6979 Appendix A.2.6: SHA-256 also for a key on P-384
+		KECKey Key384;
+		REQUIRE ( Key384.CreateFromRaw(kUnHex(sRFC6979Private), true, KECKey::Curve::P384) );
+		CHECK ( Key384.GetJWKThumbprint() == "l2tfkSzhekdOr24I18E1O_-49AlK14MTo7OxJMS7-HI" );
+	}
+
 	SECTION("P-384: JWK round-trip")
 	{
 		KECKey Key(KECKey::Curve::P384);

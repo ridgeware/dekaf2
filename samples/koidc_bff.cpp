@@ -29,6 +29,7 @@
 #include <dekaf2/http/server/khttperror.h>
 #include <dekaf2/http/protocol/khttp_header.h>
 #include <dekaf2/crypto/auth/kopenidclient.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/core/errors/kerror.h>
 #include <dekaf2/core/logging/klog.h>
 #include <memory>
@@ -67,6 +68,12 @@ int main(int argc, char** argv)
 		{
 			return 0;
 		}
+
+		// the server and the TLS clients of this process take the key exchange groups of
+		// OpenSSL, not those of a TLS policy of the system: the list of OpenSSL has the
+		// hybrid group X25519MLKEM768. An OpenSSL before 3.5 does not know the name
+		// DEFAULT and keeps its groups.
+		KTLSContext::SetDefaultGroups("DEFAULT");
 
 		Settings.Type            = KREST::HTTP;
 		Settings.bBlocking       = true;

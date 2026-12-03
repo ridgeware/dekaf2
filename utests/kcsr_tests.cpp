@@ -129,6 +129,36 @@ TEST_CASE("KCSR")
 		::X509_REQ_free(Req);
 	}
 
+	SECTION("ECKey on P-384")
+	{
+		KECKey ECKey(KECKey::Curve::P384);
+		REQUIRE ( ECKey.empty() == false );
+
+		KCSR Csr(ECKey, { "ec.example.com" });
+		REQUIRE ( Csr.empty()    == false );
+		CHECK   ( Csr.HasError() == false );
+
+		auto sDER = Csr.GetDER();
+		const auto* pDER = reinterpret_cast<const unsigned char*>(sDER.data());
+		auto* Req = ::d2i_X509_REQ(nullptr, &pDER, static_cast<long>(sDER.size()));
+		REQUIRE ( Req != nullptr );
+
+		// a P-384 key, and a signature with the digest of its size
+		auto* PubKey = ::X509_REQ_get_pubkey(Req);
+		REQUIRE ( PubKey != nullptr );
+		CHECK   ( ::EVP_PKEY_base_id(PubKey)        == EVP_PKEY_EC           );
+		CHECK   ( ::EVP_PKEY_bits(PubKey)           == 384                   );
+		CHECK   ( ::X509_REQ_get_signature_nid(Req) == NID_ecdsa_with_SHA384 );
+		CHECK   ( ::X509_REQ_verify(Req, PubKey)    == 1                     );
+		::EVP_PKEY_free(PubKey);
+		::X509_REQ_free(Req);
+
+		// a P-256 key keeps SHA-256
+		KCSR Csr256(KECKey(true), { "ec.example.com" });
+		REQUIRE ( Csr256.empty() == false );
+		CHECK   ( ::X509_REQ_get_signature_nid(Csr256.GetRequest()) == NID_ecdsa_with_SHA256 );
+	}
+
 	SECTION("Errors")
 	{
 		KCSR Csr;

@@ -211,8 +211,16 @@ bool KCSR::Create
 		return SetError(KDigest::GetOpenSSLError("error setting public key"));
 	}
 
-	// SHA-256, as the CA must be able to verify this signature as proof of possession
-	if (!::X509_REQ_sign(m_Request, pKey, ::EVP_sha256()))
+	// SHA-256, as the CA must be able to verify this signature as proof of possession.
+	// An EC key on a larger curve than P-256 signs with SHA-384.
+	const EVP_MD* Digest = ::EVP_sha256();
+
+	if (::EVP_PKEY_base_id(pKey) == EVP_PKEY_EC && ::EVP_PKEY_bits(pKey) > 256)
+	{
+		Digest = ::EVP_sha384();
+	}
+
+	if (!::X509_REQ_sign(m_Request, pKey, Digest))
 	{
 		return SetError(KDigest::GetOpenSSLError("error signing request"));
 	}

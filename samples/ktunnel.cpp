@@ -87,6 +87,7 @@
 #include <dekaf2/io/readwrite/kreader.h>
 #include <dekaf2/io/readwrite/kwriter.h>
 #include <dekaf2/net/tcp/ktcpstream.h>  // CreateKTCPStream for the REPL 'check' command
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/time/duration/kbackoff.h>
 #include <dekaf2/util/cli/kxterm.h>  // kPromptForPassword for -set-admin / -install
@@ -2061,9 +2062,14 @@ RelayServer::RelayServer (const Config& config)
 		Settings.sCert                = m_Config.sCertFile;
 		Settings.sKey                 = m_Config.sKeyFile;
 		Settings.sTLSPassword         = m_Config.sTLSPassword;
-		Settings.sAllowedCipherSuites = m_Config.sCipherSuites;
 		Settings.bCreateEphemeralCert = true;
 		Settings.bStoreEphemeralCert  = m_Config.bPersistCert;
+
+		if (!m_Config.sCipherSuites.empty())
+		{
+			// without the option the default of the settings stays, which is "PFS"
+			Settings.sAllowedCipherSuites = m_Config.sCipherSuites;
+		}
 	}
 
 	Settings.AddHeader(KHTTPHeader::SERVER, "ktunnel");
@@ -3208,6 +3214,12 @@ int Tunnel::Main(int argc, char** argv)
 		// -1 means the help was requested and printed - not an error
 		return (iParseError < 0) ? 0 : iParseError;
 	}
+
+	// relay, outlet and inlet take the key exchange groups of OpenSSL for TLS, not those
+	// of a TLS policy of the system: the list of OpenSSL has the hybrid group
+	// X25519MLKEM768. An OpenSSL before 3.5 does not know the name DEFAULT and keeps
+	// its groups.
+	KTLSContext::SetDefaultGroups("DEFAULT");
 
 	m_Config.Timeout = chrono::seconds(iTimeoutSecs);
 

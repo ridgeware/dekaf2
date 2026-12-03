@@ -179,6 +179,8 @@ public:
 		/// version without the hybrid exchange, and a dekaf2 built without ML-KEM
 		/// (OpenSSL < 3.5), take X25519 alone: PreferHybrid accepts that, RequireHybrid
 		/// ends the handshake. GetKeyExchange() tells what a tunnel runs with.
+		/// The exchange protects the payload keys only - for the proof of who the
+		/// waiting side is see ServerIdentity.
 		KeyExchangeMode        KeyExchange    { PreferHybrid };
 
 #if DEKAF2_HAS_ED25519
@@ -190,6 +192,15 @@ public:
 		/// chain-of-trust certificate. Ignored on the protected (initiating)
 		/// side. Held by shared_ptr because Config is value-copied around
 		/// the tunnel and KEd25519Key is move-only.
+		///
+		/// The identity has no post-quantum part yet. The hybrid key exchange
+		/// keeps a recorded tunnel closed to a later attacker, but the hello-ack
+		/// is signed with Ed25519 alone: who can forge an Ed25519 signature at
+		/// the time of a handshake can pose as the waiting side, and receives
+		/// the login and the payload of the protected side. To close this, the
+		/// waiting side has to sign the transcript with ML-DSA (FIPS 204) as
+		/// well, and the protected side has to pin that key together with the
+		/// Ed25519 key. This is necessary, and not implemented.
 		std::shared_ptr<KEd25519Key>  ServerIdentity;
 
 		/// Client-side trust-checker callback. REQUIRED on the *protected*

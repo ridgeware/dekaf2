@@ -321,5 +321,11 @@ tunnel/outlet/inlet changes go through the admin UI, not the unit.
 * **Identity key** `/var/lib/ktunnel/ktunnel_ed25519.pem` is the server's long-term
   identity — back it up and guard it (mode 0600). Rotating it changes the fingerprint
   and forces every outlet and inlet to update `-trust-fingerprint`.
+* **Post-quantum state**: with `-aes` the payload keys come from a hybrid key exchange
+  (X25519 together with ML-KEM-1024) when both sides have it, so a recorded tunnel
+  stays closed to an attacker who breaks X25519 later. The identity is Ed25519 alone:
+  an attacker who can forge Ed25519 signatures at the time of a handshake can pose as
+  the relay. A second identity key with ML-DSA is necessary to close this, and is not
+  implemented yet.
 * **Audit log**: the `events` table records logins, handshake failures, and tunnel
   lifecycle — inspect it via the admin UI or directly with `sqlite3`.

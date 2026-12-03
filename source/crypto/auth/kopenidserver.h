@@ -58,6 +58,7 @@
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/crypto/auth/ksession.h>
 #include <dekaf2/crypto/rsa/krsakey.h>
+#include <dekaf2/crypto/ec/keckey.h>
 #include <dekaf2/web/url/kurl.h>          // KURL (built by IssueCodeAndRedirectURL)
 #include <dekaf2/threading/primitives/kthreadsafe.h> // m_PendingAuth
 #include <functional>
@@ -111,8 +112,7 @@ public:
 		/// key id advertised in the JWKS and JWT headers. A relying party keeps the keys
 		/// by their id, and asks for them again when a token names an id it does not know:
 		/// a fixed id therefore has to change together with the signing key. Leave it
-		/// empty to take the thumbprint of the signing key (KRSAKey::GetJWKThumbprint()),
-		/// which does.
+		/// empty to take the thumbprint of the signing key (RFC 7638), which does.
 		KString   sKid { "key-1" };
 		KDuration AuthCodeTTL    { chrono::seconds(60) }; ///< authorization code lifetime (issuance -> token exchange)
 		KDuration AccessTTL      { chrono::minutes(5)  }; ///< access_token lifetime, for clients without one of their own (ClientStore::Client::AccessTTL)
@@ -316,18 +316,70 @@ public:
 		}
 	};
 
+	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+	/// The private key that signs the id and access tokens. The type of the key
+	/// selects the signature algorithm: an RSA key signs with RS256, an EC key
+	/// with ES256 (P-256) or ES384 (P-384).
+	class DEKAF2_PUBLIC SigningKey
+	//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+	{
+		friend class KOpenIDServer;
+
+	//----------
+	public:
+	//----------
+
+		SigningKey() = default;
+		/// sign with RS256
+		SigningKey(KRSAKey Key) : m_RSAKey(std::move(Key)) {}
+		/// sign with ES256 or ES384, as the curve of the key has it
+		SigningKey(KECKey Key) : m_ECKey(std::move(Key)) {}
+
+		/// load a private key from a PEM string: an RSA key, or an EC key on
+		/// P-256 or P-384
+		/// @param sPEM the PEM-encoded private key
+		/// @param sPassword optional password for an encrypted PEM key
+		/// @return false if the PEM holds no such key
+		bool CreateFromPEM(KStringView sPEM, KStringViewZ sPassword = KStringViewZ{});
+
+		/// test if key is set
+		DEKAF2_NODISCARD
+		bool empty() const { return m_RSAKey.empty() && m_ECKey.empty(); }
+
+		/// get the JWS algorithm (RFC 7518) of a signature with this key
+		/// @return "RS256" for an RSA key, "ES256" or "ES384" for an EC key
+		DEKAF2_NODISCARD
+		KStringView GetJWSAlgorithm() const;
+
+	//----------
+	private:
+	//----------
+
+		/// the JWK thumbprint of the public key (RFC 7638)
+		DEKAF2_PRIVATE KString GetJWKThumbprint () const;
+		/// the public key as a JWK for the JWKS document
+		DEKAF2_PRIVATE KJSON   GetPublicJWK     (KStringView sKid) const;
+		/// the signature of a JWS (RFC 7515) over sData, empty on error
+		DEKAF2_PRIVATE KString Sign             (KStringView sData) const;
+
+		KRSAKey m_RSAKey;
+		KECKey  m_ECKey;
+
+	}; // SigningKey
+
 	/// @param config       OP configuration (issuer, TTLs, endpoint paths)
 	/// @param LoginSession the OP's own browser session (drives SSO); non-null
 	/// @param Users        user authentication + claims; non-null
 	/// @param Clients      the relying-party registry; non-null
 	/// @param Grants       code + refresh storage; non-null
-	/// @param SigningKey   the RSA private key used to sign id/access tokens (RS256)
+	/// @param Key          the private key that signs the id and access tokens: a KRSAKey
+	///                     (RS256) or a KECKey (ES256, ES384)
 	KOpenIDServer(Config config,
 	              std::shared_ptr<KSession>     LoginSession,
 	              std::shared_ptr<UserStore>    Users,
 	              std::shared_ptr<ClientStore>  Clients,
 	              std::shared_ptr<GrantStore>   Grants,
-	              KRSAKey                       SigningKey);
+	              SigningKey                    Key);
 
 	/// GET /.well-known/openid-configuration — the discovery document
 	void ServeDiscovery (KRESTServer& HTTP);
@@ -452,7 +504,7 @@ private:
 	/// token and userinfo responses must not be cached (RFC 6749 5.1, RFC 6750 3)
 	DEKAF2_PRIVATE void        NoStore          (KRESTServer& HTTP);
 	DEKAF2_PRIVATE KString     SignJWT          (const KJSON& Payload) const;
-	/// verify a JWT THIS OP issued: checks the RS256 signature against our own
+	/// verify a JWT THIS OP issued: checks the signature against our own
 	/// public key and that "iss" matches. Does NOT check expiry — the caller
 	/// decides (userinfo rejects expired tokens, logout tolerates them).
 	/// @param sJWT     the compact JWS
@@ -483,7 +535,7 @@ private:
 	std::shared_ptr<UserStore>    m_Users;
 	std::shared_ptr<ClientStore>  m_Clients;
 	std::shared_ptr<GrantStore>   m_Grants;
-	KRSAKey                       m_SigningKey;
+	SigningKey                    m_SigningKey;
 	KJSON                         m_PublicJWK;   ///< precomputed public JWK for the JWKS endpoint
 	/// server-side store of validated, pending /authorize requests, keyed by the
 	/// random handle carried in the oidc_authorize cookie. Lets the login-resume

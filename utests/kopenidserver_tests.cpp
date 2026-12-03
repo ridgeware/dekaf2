@@ -7,6 +7,7 @@
 #include <dekaf2/crypto/auth/kbcrypt.h>
 #include <dekaf2/crypto/auth/kpasswordhash.h>
 #include <dekaf2/crypto/rsa/krsakey.h>
+#include <dekaf2/crypto/ec/keckey.h>
 #include <dekaf2/crypto/encoding/kbase64.h>
 #include <dekaf2/crypto/random/krandom.h>
 #include <dekaf2/crypto/hash/kmessagedigest.h>     // KSHA256 (PKCE)
@@ -223,6 +224,33 @@ struct TestGrantStore : KOpenIDServer::GrantStore
 	}
 };
 
+//-----------------------------------------------------------------------------
+// a stream-driven request (no socket needed: the OP never calls out)
+KString DriveRoutes(const KRESTRoutes& Routes, KStringView sMethod, KStringView sPathQuery, KStringView sCookie,
+                    KStringView sFormBody = {}, KStringView sExtraHeaders = {})
+//-----------------------------------------------------------------------------
+{
+	KString sReq = kFormat("{} {} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: utest\r\n", sMethod, sPathQuery);
+	if (!sCookie.empty()) sReq += kFormat("Cookie: {}\r\n", sCookie);
+	if (!sFormBody.empty())
+	{
+		sReq += "Content-Type: application/x-www-form-urlencoded\r\n";
+		sReq += kFormat("Content-Length: {}\r\n", sFormBody.size());
+	}
+	sReq += sExtraHeaders;
+	sReq += "\r\n";
+	sReq += sFormBody;
+
+	KString sResp;
+	KInStringStream  iss(sReq);
+	KOutStringStream oss(sResp);
+	KStream stream(iss, oss);
+	KRESTServer::Options Options;
+	KRESTServer Srv(stream, "127.0.0.1:48999", url::KProtocol::HTTP, 48999, Routes, Options);
+	Srv.Execute();
+	return sResp;
+}
+
 // a browser-ish cookie jar
 struct CookieJar
 {
@@ -321,25 +349,7 @@ TEST_CASE("KOpenIDServer")
 	auto Drive = [&Routes](KStringView sMethod, KStringView sPathQuery, KStringView sCookie,
 	                       KStringView sFormBody = {}, KStringView sExtraHeaders = {}) -> KString
 	{
-		KString sReq = kFormat("{} {} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: utest\r\n", sMethod, sPathQuery);
-		if (!sCookie.empty()) sReq += kFormat("Cookie: {}\r\n", sCookie);
-		if (!sFormBody.empty())
-		{
-			sReq += "Content-Type: application/x-www-form-urlencoded\r\n";
-			sReq += kFormat("Content-Length: {}\r\n", sFormBody.size());
-		}
-		sReq += sExtraHeaders;
-		sReq += "\r\n";
-		sReq += sFormBody;
-
-		KString sResp;
-		KInStringStream  iss(sReq);
-		KOutStringStream oss(sResp);
-		KStream stream(iss, oss);
-		KRESTServer::Options Options;
-		KRESTServer Srv(stream, "127.0.0.1:48999", url::KProtocol::HTTP, 48999, Routes, Options);
-		Srv.Execute();
-		return sResp;
+		return DriveRoutes(Routes, sMethod, sPathQuery, sCookie, sFormBody, sExtraHeaders);
 	};
 
 	// --- PKCE material (the relying party would generate this) --------------
@@ -1267,5 +1277,212 @@ TEST_CASE("KOpenIDServer key id")
 		KOpenIDServer::Config cfg;
 		cfg.sKid.clear();
 		CHECK ( PublishedKid(cfg) == "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs" );
+	}
+}
+
+//=============================================================================
+TEST_CASE("KOpenIDServer signing key")
+//=============================================================================
+{
+	const KString sIssuer = "https://sso.example";
+
+	// what a server publishes, and the tokens it issues
+	struct Issued
+	{
+		KJSON   jDiscovery;
+		KJSON   jJWKS;
+		KString sIDToken;
+		KString sAccessToken;
+		KJSON   jUserInfo;    // the answer of the server to its own access token
+	};
+
+	// runs the authorization code flow of test-client with a server that signs with Key
+	const auto Issue = [&sIssuer](KOpenIDServer::SigningKey Key, KStringView sKid = "key-1") -> Issued
+	{
+		KOpenIDServer::Config cfg;
+		cfg.sIssuer = sIssuer;
+		cfg.sKid    = sKid;
+
+		KSession::Config sc;
+		sc.sCookieName = "op_session";
+		sc.bSecure     = false;
+
+		auto pClients = std::make_shared<TestClientStore>();
+		pClients->sSecretHash = KBCrypt(static_cast<uint16_t>(6)).GenerateHash("test-secret"); // low workload -> fast test
+
+		KOpenIDServer Server(std::move(cfg),
+		                     std::make_shared<KSession>(std::make_unique<KSessionMemoryStore>(), sc),
+		                     std::make_shared<TestUserStore>(),
+		                     pClients,
+		                     std::make_shared<TestGrantStore>(),
+		                     std::move(Key));
+
+		KRESTRoutes Routes;
+		Routes.AddRoute({ KHTTPMethod::GET,  false, "/.well-known/openid-configuration",
+			[&Server](KRESTServer& h){ Server.ServeDiscovery(h); }});
+		Routes.AddRoute({ KHTTPMethod::GET,  false, "/jwks",      [&Server](KRESTServer& h){ Server.ServeJWKS(h); }});
+		Routes.AddRoute({ KHTTPMethod::GET,  false, "/authorize", [&Server](KRESTServer& h){ Server.HandleAuthorize(h); }});
+		Routes.AddRoute({ KHTTPMethod::GET,  false, "/userinfo",  [&Server](KRESTServer& h){ Server.HandleUserInfo(h); }});
+		Routes.AddRoute({ KHTTPMethod::POST, false, "/token",     [&Server](KRESTServer& h){ Server.HandleToken(h); }, KRESTRoute::WWWFORM });
+		// the login of the application: alice signs in
+		Routes.AddRoute({ KHTTPMethod::POST, false, "/login", [&Server](KRESTServer& h)
+		{
+			h.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(h, "alice"));
+			throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
+		}, KRESTRoute::WWWFORM });
+
+		Issued Out;
+		Out.jDiscovery = kjson::Parse(ResponseBody(DriveRoutes(Routes, "GET", "/.well-known/openid-configuration", "")));
+		Out.jJWKS      = kjson::Parse(ResponseBody(DriveRoutes(Routes, "GET", "/jwks", "")));
+
+		KString sVerifier  = KBase64Url::Encode(kGetRandom(32));
+		KString sChallenge = KBase64Url::Encode(KSHA256(sVerifier).Digest());
+
+		CookieJar Cookies;
+		Cookies.Apply(DriveRoutes(Routes, "GET", kFormat(
+			"/authorize?response_type=code&client_id=test-client"
+			"&redirect_uri=http://localhost/cb&scope=openid%20profile"
+			"&state=the-state&nonce=the-nonce&code_challenge={}&code_challenge_method=S256",
+			sChallenge), ""));
+
+		KString sLogin = DriveRoutes(Routes, "POST", "/login", Cookies.Header(), "username=alice");
+		KString sCode  = URLParam(FirstHeader(sLogin, "Location"), "code");
+
+		KJSON jTokens = kjson::Parse(ResponseBody(DriveRoutes(Routes, "POST", "/token", "", kFormat(
+			"grant_type=authorization_code&code={}&redirect_uri=http://localhost/cb"
+			"&code_verifier={}&client_id=test-client&client_secret=test-secret", sCode, sVerifier))));
+
+		Out.sIDToken     = kjson::GetStringRef(jTokens, "id_token");
+		Out.sAccessToken = kjson::GetStringRef(jTokens, "access_token");
+		Out.jUserInfo    = kjson::Parse(ResponseBody(DriveRoutes(Routes, "GET", "/userinfo", "", "",
+		                                                         kFormat("Authorization: Bearer {}\r\n", Out.sAccessToken))));
+		return Out;
+	};
+
+	// the header of a token, and the size of its signature
+	const auto CheckToken = [](KStringView sToken, KStringView sAlgorithm, KStringView sKid, std::size_t iSignatureSize)
+	{
+		auto Parts = sToken.Split('.');
+		REQUIRE ( Parts.size() == 3 );
+
+		KJSON jHeader = kjson::Parse(KBase64Url::Decode(Parts[0]));
+		CHECK ( kjson::GetStringRef(jHeader, "alg") == sAlgorithm );
+		CHECK ( kjson::GetStringRef(jHeader, "kid") == sKid       );
+		CHECK ( KBase64Url::Decode(Parts[2]).size() == iSignatureSize );
+	};
+
+	// the server names the algorithm of its key, and a relying party verifies the tokens
+	// with the published key
+	const auto CheckIssued = [&sIssuer, &CheckToken](const Issued& Out, KStringView sAlgorithm, KStringView sKeyType, std::size_t iSignatureSize)
+	{
+		INFO ( sAlgorithm );
+
+		const auto& jAlgorithms = Out.jDiscovery["id_token_signing_alg_values_supported"];
+		REQUIRE ( jAlgorithms.size() == 1 );
+		CHECK   ( jAlgorithms[0] == sAlgorithm );
+
+		REQUIRE ( Out.jJWKS["keys"].size() == 1 );
+		const auto& jKey = Out.jJWKS["keys"][0];
+		CHECK   ( kjson::GetStringRef(jKey, "kty") == sKeyType   );
+		CHECK   ( kjson::GetStringRef(jKey, "alg") == sAlgorithm );
+		CHECK   ( kjson::GetStringRef(jKey, "use") == "sig"      );
+
+		const KString& sKid = kjson::GetStringRef(jKey, "kid");
+		CheckToken(Out.sIDToken    , sAlgorithm, sKid, iSignatureSize);
+		CheckToken(Out.sAccessToken, sAlgorithm, sKid, iSignatureSize);
+
+		// the check of a relying party, as KOpenIDClient and KRESTServer do it
+		KOpenIDProviderList Providers;
+		Providers.push_back(KOpenIDProvider(KOpenIDKeys(Out.jJWKS), sIssuer));
+		REQUIRE ( Providers.front().IsValid() );
+
+		KJWT JWT;
+		CHECK ( JWT.Check(Out.sIDToken, Providers)     );
+		CHECK ( JWT.GetUser() == "alice"               );
+		CHECK ( JWT.Check(Out.sAccessToken, Providers) );
+		CHECK ( JWT.GetUser() == "alice"               );
+
+		// the check of the server itself
+		CHECK ( kjson::GetStringRef(Out.jUserInfo, "sub") == "alice" );
+	};
+
+	SECTION("an RSA key signs RS256")
+	{
+		auto Out = Issue(KRSAKey(2048));
+		CheckIssued(Out, "RS256", "RSA", 256);
+	}
+
+	SECTION("an EC key on P-256 signs ES256")
+	{
+		auto Out = Issue(KECKey(true));
+		CheckIssued(Out, "ES256", "EC", 64);
+		CHECK ( kjson::GetStringRef(Out.jJWKS["keys"][0], "crv") == "P-256" );
+	}
+
+	SECTION("an EC key on P-384 signs ES384")
+	{
+		auto Out = Issue(KECKey(KECKey::Curve::P384));
+		CheckIssued(Out, "ES384", "EC", 96);
+		CHECK ( kjson::GetStringRef(Out.jJWKS["keys"][0], "crv") == "P-384" );
+
+		// the tokens of another server with the same issuer and key id do not verify
+		auto Other = Issue(KECKey(KECKey::Curve::P384));
+
+		KOpenIDProviderList Providers;
+		Providers.push_back(KOpenIDProvider(KOpenIDKeys(Out.jJWKS), sIssuer));
+
+		KJWT JWT;
+		CHECK_FALSE ( JWT.Check(Other.sIDToken, Providers) );
+	}
+
+	SECTION("without a key id the thumbprint of an EC key is published")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		auto sThumbprint = Key.GetJWKThumbprint();
+		REQUIRE_FALSE ( sThumbprint.empty() );
+
+		auto Out = Issue(std::move(Key), "");
+		CheckIssued(Out, "ES384", "EC", 96);
+		CHECK ( kjson::GetStringRef(Out.jJWKS["keys"][0], "kid") == sThumbprint );
+	}
+
+	SECTION("a signing key from a PEM string")
+	{
+		KOpenIDServer::SigningKey Key;
+		CHECK ( Key.empty() );
+
+		CHECK ( Key.CreateFromPEM(KECKey(KECKey::Curve::P384).GetPEM(true)) );
+		CHECK ( Key.GetJWSAlgorithm() == "ES384" );
+
+		CHECK ( Key.CreateFromPEM(KECKey(true).GetPEM(true)) );
+		CHECK ( Key.GetJWSAlgorithm() == "ES256" );
+
+		KRSAKey RSAKey(2048);
+		CHECK ( Key.CreateFromPEM(RSAKey.GetPEM(true)) );
+		CHECK ( Key.GetJWSAlgorithm() == "RS256" );
+		CHECK_FALSE ( Key.empty() );
+
+		// a public key signs nothing
+		CHECK_FALSE ( Key.CreateFromPEM(RSAKey.GetPEM(false)) );
+		CHECK       ( Key.empty() );
+		CHECK_FALSE ( Key.CreateFromPEM(KECKey(true).GetPEM(false)) );
+		CHECK       ( Key.empty() );
+
+		// a private key on the curve P-521, which is neither an RSA key nor on a curve of KECKey
+		constexpr KStringView sP521 = R"(-----BEGIN PRIVATE KEY-----
+MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIAKhktLXQZRwMp0g3N
+LuCkNnNxp5Mr3FmR1gn9Uj4beXywCeR84WoQ8GekV9Ct9rqZcaudC9XMYjpHm49X
+bcAJB12hgYkDgYYABAH7T2htWBm2NzFyBOVtB5SYSg87VPWxrGORUkElfS3+G+nd
+dt3ZPh3enVCqsTg4MQGU/F7Yzxo7jP1EsLk2KiCb1wGH6A5nVcfuzb8K10p0wyRT
+N8L7hTTuO/tDYYTlvzcEMlghMM/IefcUNCXXoDkdHAkSH8qwXv3CYXQU8ZCRLRBm
+pw==
+-----END PRIVATE KEY-----
+)";
+
+		CHECK_FALSE ( Key.CreateFromPEM(sP521) );
+		CHECK       ( Key.empty() );
+
+		CHECK_FALSE ( Key.CreateFromPEM("no key") );
+		CHECK       ( Key.empty() );
 	}
 }

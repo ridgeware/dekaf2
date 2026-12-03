@@ -45,6 +45,7 @@
 #include <dekaf2/crypto/auth/kopenid.h>          // KOpenIDKeys (verify our own access token)
 #include <dekaf2/crypto/auth/kpasswordhash.h>    // KPasswordHash (client secret)
 #include <dekaf2/crypto/rsa/krsasign.h>          // KRSASign (RS256)
+#include <dekaf2/crypto/ec/kecsign.h>            // KECSign (ES256, ES384)
 #include <dekaf2/crypto/hash/kmessagedigest.h>   // KSHA256 (PKCE)
 #include <dekaf2/crypto/encoding/kbase64.h>      // KBase64Url
 #include <dekaf2/crypto/random/krandom.h>        // kGetRandom
@@ -55,8 +56,89 @@
 #include <dekaf2/rest/framework/krestserver.h>   // KRESTServer
 #include <dekaf2/core/format/kformat.h>          // kFormat
 #include <dekaf2/core/logging/klog.h>            // kDebug
+#include <openssl/evp.h>                         // EVP_PKEY_base_id
 
 DEKAF2_NAMESPACE_BEGIN
+
+//-----------------------------------------------------------------------------
+bool KOpenIDServer::SigningKey::CreateFromPEM(KStringView sPEM, KStringViewZ sPassword)
+//-----------------------------------------------------------------------------
+{
+	m_RSAKey.clear();
+
+	// KECKey refuses every key that is no EC key on one of its curves
+	if (m_ECKey.CreateFromPEM(sPEM, sPassword) && m_ECKey.IsPrivateKey())
+	{
+		return true;
+	}
+
+	m_ECKey.clear();
+
+	// KRSAKey loads keys of any type
+	if (m_RSAKey.Create(sPEM, sPassword)
+	    && m_RSAKey.IsPrivateKey()
+	    && ::EVP_PKEY_base_id(m_RSAKey.GetEVPPKey()) == EVP_PKEY_RSA)
+	{
+		return true;
+	}
+
+	m_RSAKey.clear();
+
+	return false;
+
+} // CreateFromPEM
+
+//-----------------------------------------------------------------------------
+KStringView KOpenIDServer::SigningKey::GetJWSAlgorithm() const
+//-----------------------------------------------------------------------------
+{
+	if (!m_ECKey.empty())
+	{
+		return m_ECKey.GetJWSAlgorithm();
+	}
+
+	return "RS256";
+
+} // GetJWSAlgorithm
+
+//-----------------------------------------------------------------------------
+KString KOpenIDServer::SigningKey::GetJWKThumbprint() const
+//-----------------------------------------------------------------------------
+{
+	if (!m_ECKey.empty())
+	{
+		return m_ECKey.GetJWKThumbprint();
+	}
+
+	return m_RSAKey.GetJWKThumbprint();
+
+} // GetJWKThumbprint
+
+//-----------------------------------------------------------------------------
+KJSON KOpenIDServer::SigningKey::GetPublicJWK(KStringView sKid) const
+//-----------------------------------------------------------------------------
+{
+	if (!m_ECKey.empty())
+	{
+		return m_ECKey.GetPublicJWK(sKid);
+	}
+
+	return m_RSAKey.GetPublicJWK(sKid, "RS256");
+
+} // GetPublicJWK
+
+//-----------------------------------------------------------------------------
+KString KOpenIDServer::SigningKey::Sign(KStringView sData) const
+//-----------------------------------------------------------------------------
+{
+	if (!m_ECKey.empty())
+	{
+		return KECSign().Sign(m_ECKey, sData);
+	}
+
+	return KRSASign(KRSASign::SHA256, sData).Sign(m_RSAKey);
+
+} // Sign
 
 //-----------------------------------------------------------------------------
 KOpenIDServer::KOpenIDServer(Config config,
@@ -64,21 +146,21 @@ KOpenIDServer::KOpenIDServer(Config config,
                              std::shared_ptr<UserStore>   Users,
                              std::shared_ptr<ClientStore> Clients,
                              std::shared_ptr<GrantStore>  Grants,
-                             KRSAKey                      SigningKey)
+                             SigningKey                   Key)
 //-----------------------------------------------------------------------------
 : m_Config       (std::move(config))
 , m_LoginSession (std::move(LoginSession))
 , m_Users        (std::move(Users))
 , m_Clients      (std::move(Clients))
 , m_Grants       (std::move(Grants))
-, m_SigningKey   (std::move(SigningKey))
-, m_PublicJWK    (m_SigningKey.GetPublicJWK(m_Config.sKid, "RS256"))
+, m_SigningKey   (std::move(Key))
+, m_PublicJWK    (m_SigningKey.GetPublicJWK(m_Config.sKid))
 {
 	if (m_Config.sKid.empty())
 	{
 		// no key id was chosen: the thumbprint of the key is one that changes with it
 		m_Config.sKid = m_SigningKey.GetJWKThumbprint();
-		m_PublicJWK   = m_SigningKey.GetPublicJWK(m_Config.sKid, "RS256");
+		m_PublicJWK   = m_SigningKey.GetPublicJWK(m_Config.sKid);
 	}
 
 } // ctor
@@ -112,7 +194,7 @@ void KOpenIDServer::ServeDiscovery(KRESTServer& HTTP)
 		{ "response_types_supported",               KJSON::array({ "code"                                }) },
 		{ "grant_types_supported",                  KJSON::array({ "authorization_code", "refresh_token" }) },
 		{ "subject_types_supported",                KJSON::array({ "public"                              }) },
-		{ "id_token_signing_alg_values_supported",  KJSON::array({ "RS256"                               }) },
+		{ "id_token_signing_alg_values_supported",  KJSON::array({ KString(m_SigningKey.GetJWSAlgorithm()) }) },
 		{ "token_endpoint_auth_methods_supported",  KJSON::array({ "client_secret_post", "client_secret_basic", "none" }) },
 		{ "code_challenge_methods_supported",       KJSON::array({ "S256"                                }) },
 		{ "scopes_supported",                       std::move(Scopes)                                       }
@@ -679,14 +761,13 @@ std::size_t KOpenIDServer::RevokeSubject(KStringView sSubject)
 KString KOpenIDServer::SignJWT(const KJSON& Payload) const
 //-----------------------------------------------------------------------------
 {
-	KJSON Header = { { "alg", "RS256" }, { "kid", m_Config.sKid }, { "typ", "JWT" } };
+	KJSON Header = { { "alg", KString(m_SigningKey.GetJWSAlgorithm()) }, { "kid", m_Config.sKid }, { "typ", "JWT" } };
 
 	KString sInput = KBase64Url::Encode(Header.dump());
 	sInput += '.';
 	sInput += KBase64Url::Encode(Payload.dump());
 
-	KRSASign Signer(KRSASign::SHA256, sInput);
-	KString sSig = Signer.Sign(m_SigningKey);
+	KString sSig = m_SigningKey.Sign(sInput);
 
 	KString sJWT = sInput;
 	sJWT += '.';
@@ -1189,7 +1270,7 @@ bool KOpenIDServer::VerifyOwnJWT(KStringView sJWT, KJSON& Payload) const
 	KStringView sSignedData(Parts[0].data(),
 		static_cast<std::size_t>(Parts[1].data() + Parts[1].size() - Parts[0].data()));
 
-	if (!Keys.VerifySignature(m_Config.sKid, "RS256", "", sSignedData, KBase64Url::Decode(Parts[2])))
+	if (!Keys.VerifySignature(m_Config.sKid, m_SigningKey.GetJWSAlgorithm(), "", sSignedData, KBase64Url::Decode(Parts[2])))
 	{
 		return false;
 	}

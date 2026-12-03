@@ -262,12 +262,18 @@ TEST_CASE("KIOStreamSocket")
 		}
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
+		// a hybrid group with ML-KEM, if the TLS library has it
+		KTLSContext Probe(false);
+		bool bHaveHybrid = Probe.SetGroups("X25519MLKEM768");
+
 		KRSAKey  Key(2048);
 		KRSACert Cert;
 		REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
 
 		KTLSGroupServer Server(0, true, 2);
 		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		// the TLS policy of a system may leave the hybrid group out of its defaults
+		Server.SetTLSGroups(bHaveHybrid ? "X25519MLKEM768:secp384r1" : "secp384r1");
 		REQUIRE ( Server.Start(chrono::seconds(5), false) );
 
 		// a client that offers sGroup only - both ends of the connection name it
@@ -291,14 +297,9 @@ TEST_CASE("KIOStreamSocket")
 
 		Negotiate("secp384r1");
 
+		if (bHaveHybrid)
 		{
-			// a hybrid group with ML-KEM, if the TLS library has it
-			KTLSContext Probe(false);
-
-			if (Probe.SetGroups("X25519MLKEM768"))
-			{
-				Negotiate("X25519MLKEM768");
-			}
+			Negotiate("X25519MLKEM768");
 		}
 #endif
 	}

@@ -1531,6 +1531,25 @@ std::size_t TicksFromRusage(int who)
 
 } // TimeValToMicroTicks
 
+#if DEKAF2_IS_MACOS
+
+//-----------------------------------------------------------------------------
+std::size_t TicksFromThreadClock()
+//-----------------------------------------------------------------------------
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts))
+	{
+		return 0;
+	}
+
+	return static_cast<std::size_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+
+} // TicksFromThreadClock
+
+#endif // DEKAF2_IS_MACOS
+
 } // namespace detail
 
 //-----------------------------------------------------------------------------

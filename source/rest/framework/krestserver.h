@@ -661,6 +661,14 @@ public:
 	}
 
 	//-----------------------------------------------------------------------------
+	/// @return the CPU time that the calling thread has used since the start of the request. It
+	/// is only measured if the format of Options::Logger has a field for it, see
+	/// KHTTPLog::HasCPUTime(), and is zero otherwise. Call it from the thread that runs the request.
+	DEKAF2_NODISCARD
+	KDuration GetCPUTime() const;
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
 	/// @return the trace context of the request, empty with TraceMode::Off - while the request
 	/// runs, it is also the context of the thread, KTraceContext::Current()
 	DEKAF2_NODISCARD
@@ -1278,6 +1286,7 @@ private:
 	std::unique_ptr<KJSON>           m_JsonLogger;
 	std::unique_ptr<KStopDurations>  m_Timers;
 	KStopTime   m_MetricsTimer { KStopTime::Halted };                   // the start of the request for the metrics, used when m_Timers is not set
+	std::size_t                      m_iCPUTicksStart   { 0 };          // the CPU time of the thread at the start of the request, in microseconds, see GetCPUTime()
 	std::unique_ptr<std::map<KStringView, KStringView>> m_RequestCookies;
 	std::function<void(const KRESTServer&)> m_PostResponseCallback;     // if set, gets called after response generation
 	std::function<void(KWebSocket&)> m_WebSocketHandlerCallback;        // filled by route handler during upgrade to websocket protocol, will be called every time a frame is received, or the connection is lost

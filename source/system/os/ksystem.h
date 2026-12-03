@@ -397,6 +397,11 @@ bool kSetThreadCPU(const std::vector<uint16_t>& CPUs);
 namespace detail {
 DEKAF2_NODISCARD DEKAF2_PUBLIC
 std::size_t TicksFromRusage(int who);
+#if DEKAF2_IS_MACOS
+/// the CPU time of the calling thread in microseconds - MacOS has no RUSAGE_THREAD
+DEKAF2_NODISCARD DEKAF2_PUBLIC
+std::size_t TicksFromThreadClock();
+#endif
 }
 
 #ifdef DEKAF2_IS_WINDOWS
@@ -411,11 +416,14 @@ std::size_t TicksFromRusage(int who);
 #endif
 #endif
 
-/// Returns process time for the calling thread in microseconds. May fall back to process time for the calling process, e.g. on MacOS
+/// Returns process time for the calling thread in microseconds. Falls back to process time for the calling process on a system
+/// that can not report the time of a thread
 DEKAF2_NODISCARD DEKAF2_PUBLIC
 inline std::size_t kGetMicroTicksPerThread()
 {
-#ifndef RUSAGE_THREAD
+#if DEKAF2_IS_MACOS
+	return detail::TicksFromThreadClock();
+#elif !defined(RUSAGE_THREAD)
 	return detail::TicksFromRusage(RUSAGE_SELF);
 #else
 	return detail::TicksFromRusage(RUSAGE_THREAD);

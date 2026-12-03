@@ -957,6 +957,19 @@ bool KRESTServer::WaitForRequest()
 } // WaitForRequest
 
 //-----------------------------------------------------------------------------
+KDuration KRESTServer::GetCPUTime() const
+//-----------------------------------------------------------------------------
+{
+	if (!m_Options.Logger.HasCPUTime())
+	{
+		return KDuration::zero();
+	}
+
+	return chrono::microseconds(kGetMicroTicksPerThread() - m_iCPUTicksStart);
+
+} // GetCPUTime
+
+//-----------------------------------------------------------------------------
 bool KRESTServer::Execute()
 //-----------------------------------------------------------------------------
 {
@@ -1043,6 +1056,12 @@ bool KRESTServer::Execute()
 				// parsing completes, as otherwise we would also count
 				// the keep-alive wait
 				m_Timers->clear();
+			}
+
+			if (m_Options.Logger.HasCPUTime())
+			{
+				// the CPU time of the request counts from the same point as its timers
+				m_iCPUTicksStart = kGetMicroTicksPerThread();
 			}
 
 			if (!bOK)

@@ -352,6 +352,7 @@ void KHTTPLog::CompileFormat(KStringView sFormat)
 //	char     chModifier { 0 };
 
 	m_Fields.clear();
+	m_bHasCPUTime = false;
 
 	// adds a field, after the literal text that precedes it
 	auto Add = [this, &sText](FieldType Type, KString sValue = KString{}, KHTTPHeader Header = KHTTPHeader{})
@@ -600,6 +601,16 @@ void KHTTPLog::CompileFormat(KStringView sFormat)
 						{
 							Add(Seconds);
 						}
+						else if (sVariable == "cpu_us")
+						{
+							Add(CPUMicroSeconds);
+							m_bHasCPUTime = true;
+						}
+						else if (sVariable == "cpu_ms")
+						{
+							Add(CPUMilliSeconds);
+							m_bHasCPUTime = true;
+						}
 						else
 						{
 							kDebug(1, "bad variable '{{{}}}{}'", sVariable, ch);
@@ -726,6 +737,14 @@ void KHTTPLog::WriteParsedAccessLog(const KRESTServer& HTTP) const
 
 			case MicroSeconds:
 				Log.Raw(HTTP.GetTimeToLastByte().microseconds().count());
+				break;
+
+			case CPUMilliSeconds:
+				Log.Raw(HTTP.GetCPUTime().milliseconds().count());
+				break;
+
+			case CPUMicroSeconds:
+				Log.Raw(HTTP.GetCPUTime().microseconds().count());
 				break;
 
 			case User:

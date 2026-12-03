@@ -119,8 +119,9 @@ KStringView sRequest =
 	"\r\n";
 
 // runs sRequest through a KRESTServer that writes its access log with Options.Logger into
-// sLogname, appends the response to sResponse, and returns the log line
-KString LogRequest(KRESTServer::Options& Options, KStringViewZ sLogname, KString& sResponse)
+// sLogname, appends the response to sResponse, and returns the log line - the route calls Work
+// if it is set
+KString LogRequest(KRESTServer::Options& Options, KStringViewZ sLogname, KString& sResponse, std::function<void()> Work = nullptr)
 {
 	// a debug build always prints the json with indentation, a release build only with bPrettyPrint
 	Options.bPrettyPrint = true;
@@ -129,8 +130,13 @@ KString LogRequest(KRESTServer::Options& Options, KStringViewZ sLogname, KString
 	KOutStringStream oss(sResponse);
 	KStream stream(iss, oss);
 	KRESTRoutes Routes;
-	Routes.AddRoute({ KHTTPMethod::POST, false, "/page3/subpage", [](KRESTServer& http)
+	Routes.AddRoute({ KHTTPMethod::POST, false, "/page3/subpage", [&Work](KRESTServer& http)
 	{
+		if (Work)
+		{
+			Work();
+		}
+
 		// a user name with a space, which the unquoted %u field must not contain
 		http.SetAuthenticatedUser("first last");
 		http.json.tx["response"] = "hello";
@@ -239,6 +245,51 @@ TEST_CASE("KHTTPLog output")
 	sTTLB = sTTLB.Left(sTTLB.rfind(';'));
 	sTTLB.remove_prefix(sTTLB.rfind(' ') + 1);
 	CHECK ( kIsInteger(sTTLB) );
+}
+
+TEST_CASE("KHTTPLog CPU time")
+{
+	// the loggers write in a background thread, and must outlive their last line
+	KRESTServer::Options WithCPU;
+	KRESTServer::Options WithoutCPU;
+
+	auto sCPULog   = kFormat("{}/httplog-cpu.log"  , TempDir.Name());
+	auto sNoCPULog = kFormat("{}/httplog-nocpu.log", TempDir.Name());
+
+	REQUIRE ( WithCPU.Logger.Open(KHTTPLog::LOG_FORMAT::PARSED, sCPULog, "%{cpu_us}T|%{cpu_ms}T") );
+	REQUIRE ( WithoutCPU.Logger.Open(KHTTPLog::LOG_FORMAT::PARSED, sNoCPULog, "%D|%{ms}T") );
+
+	// the CPU time is only measured for a format that asks for it
+	CHECK ( WithCPU.Logger.HasCPUTime()    == true  );
+	CHECK ( WithoutCPU.Logger.HasCPUTime() == false );
+
+	// the route uses the CPU until the clock of its thread has advanced by this time
+	static constexpr std::size_t iWorkMicroSeconds = 2000;
+
+	KString sResponse;
+	auto iStart = kGetMicroTicksPerThread();
+
+	auto sLine = LogRequest(WithCPU, sCPULog, sResponse, []()
+	{
+		auto iWorkStart = kGetMicroTicksPerThread();
+
+		while (kGetMicroTicksPerThread() - iWorkStart < iWorkMicroSeconds)
+		{
+			// spin
+		}
+	});
+
+	// the request is executed in this thread: its CPU time is part of the time of the thread
+	auto iUsed = kGetMicroTicksPerThread() - iStart;
+
+	auto Fields = sLine.Split("|");
+	REQUIRE ( Fields.size() == 2 );
+	CHECK ( kIsInteger(Fields[0]) );
+	CHECK ( kIsInteger(Fields[1]) );
+	CHECK ( Fields[0].UInt64() >= iWorkMicroSeconds );
+	CHECK ( Fields[0].UInt64() <= iUsed );
+	CHECK ( Fields[1].UInt64() >= iWorkMicroSeconds / 1000 );
+	CHECK ( Fields[1].UInt64() <= iUsed / 1000 );
 }
 
 TEST_CASE("KHTTPLogParser")

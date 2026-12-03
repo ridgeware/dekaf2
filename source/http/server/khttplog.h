@@ -155,6 +155,11 @@ public:
 	/// @return true if log stream is available
 	bool is_open() const { return m_LogStream != nullptr || m_DatedLog != nullptr; }
 
+	/// Check if the PARSED format has a field with the CPU time of the request, %{cpu_us}T or
+	/// %{cpu_ms}T - KRESTServer measures the CPU time only then
+	/// @return true if the format has a field with the CPU time
+	bool HasCPUTime() const { return m_bHasCPUTime; }
+
 	/// Log one server request/response
 	/// @param HTTP the REST server object that handled the request
 	void Log(const KRESTServer& HTTP) const;
@@ -201,6 +206,8 @@ private:
 		Seconds,           ///< %T %{s}T
 		MilliSeconds,      ///< %{ms}T
 		MicroSeconds,      ///< %D %{us}T
+		CPUMilliSeconds,   ///< %{cpu_ms}T, the CPU time of the thread for the request
+		CPUMicroSeconds,   ///< %{cpu_us}T
 		User,              ///< %u
 		Path,              ///< %U
 		Host,              ///< %v %V
@@ -234,6 +241,8 @@ private:
 	mutable std::unique_ptr<KOutStream>    m_LogStream;
 	/// set instead of m_LogStream for a log with a file per day
 	mutable std::unique_ptr<KDatedLogFile> m_DatedLog;
+	/// set if m_Fields has a field with the CPU time
+	bool                                   m_bHasCPUTime { false };
 
 }; // KHTTPLog
 

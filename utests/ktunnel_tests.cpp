@@ -154,6 +154,18 @@ struct EndToEndState
 }; // EndToEndState
 
 //-----------------------------------------------------------------------------
+/// the configuration of a tunnel side without payload encryption
+KTunnel::Config TunnelPlainConfig()
+//-----------------------------------------------------------------------------
+{
+	KTunnel::Config Config;
+	Config.Secrets.insert(s_sTunnelSecret);
+
+	return Config;
+
+} // TunnelPlainConfig
+
+//-----------------------------------------------------------------------------
 /// a deterministic payload that does not repeat, so that neither a lost nor a
 /// duplicated nor a reordered chunk passes unnoticed
 KString MakeTunnelPayload(std::size_t iSeed, std::size_t iSize)
@@ -237,9 +249,10 @@ class TunnelExposedServer : public KTCPServer
 
 public:
 
-	TunnelExposedServer(bool bTLS, EndToEndState& State)
+	TunnelExposedServer(bool bTLS, EndToEndState& State, KTunnel::Config Config = TunnelPlainConfig())
 	: KTCPServer(0, bTLS, 4, /*bStoreNewCerts=*/false)
 	, m_State(State)
+	, m_Config(std::move(Config))
 	{
 		if (bTLS)
 		{
@@ -262,11 +275,8 @@ protected:
 
 	virtual void Session(std::unique_ptr<KIOStreamSocket>& Stream) override
 	{
-		KTunnel::Config Config;
-		Config.Secrets.insert(s_sTunnelSecret);
-
 		// neither node nor secret - this side waits for the peer to log in
-		auto Tunnel = std::make_shared<KTunnel>(Config, std::move(Stream));
+		auto Tunnel = std::make_shared<KTunnel>(m_Config, std::move(Stream));
 
 		*m_Tunnel.unique() = Tunnel;
 
@@ -283,6 +293,7 @@ protected:
 	}
 
 	EndToEndState&                        m_State;
+	KTunnel::Config                       m_Config;
 	KThreadSafe<std::shared_ptr<KTunnel>> m_Tunnel;
 
 }; // TunnelExposedServer
@@ -428,7 +439,9 @@ KString RunTunnelDriver(uint16_t iForwardPort, std::size_t iIndex, std::size_t i
 /// listener into the exposed tunnel side, the tunnel link carries it to the side
 /// that logged in, which connects to the echo target.
 /// @return empty on success, else the failures
-KString RunTunnelEndToEnd(bool bTLS, std::size_t iConnections, std::size_t iSize)
+KString RunTunnelEndToEnd(bool bTLS, std::size_t iConnections, std::size_t iSize,
+                          KTunnel::Config WaitingConfig = TunnelPlainConfig(),
+                          KTunnel::Config ClientConfig  = TunnelPlainConfig())
 //-----------------------------------------------------------------------------
 {
 	EndToEndState State;
@@ -440,7 +453,7 @@ KString RunTunnelEndToEnd(bool bTLS, std::size_t iConnections, std::size_t iSize
 		return "cannot start the echo target";
 	}
 
-	TunnelExposedServer Exposed(bTLS, State);
+	TunnelExposedServer Exposed(bTLS, State, std::move(WaitingConfig));
 
 	if (!Exposed.Start(chrono::seconds(5), false))
 	{
@@ -473,12 +486,9 @@ KString RunTunnelEndToEnd(bool bTLS, std::size_t iConnections, std::size_t iSize
 		return kFormat("cannot connect to the tunnel listener: {}", Link->GetLastError());
 	}
 
-	KTunnel::Config Config;
-	Config.Secrets.insert(s_sTunnelSecret);
-
 	// the constructor logs in and returns once the peer acknowledged - both
 	// tunnel sides are established afterwards
-	KTunnel Client(Config, std::move(Link), s_sTunnelNode, s_sTunnelSecret);
+	KTunnel Client(ClientConfig, std::move(Link), s_sTunnelNode, s_sTunnelSecret);
 
 	std::thread ClientRunner([&Client, &State]()
 	{
@@ -650,6 +660,101 @@ KString RunTunnelStop(bool bStopExposedSide)
 
 } // RunTunnelStop
 
+#if DEKAF2_HAS_ED25519 && DEKAF2_HAS_X25519
+
+//-----------------------------------------------------------------------------
+/// the configurations of both tunnel sides for an encrypted payload: the waiting
+/// side has an identity key, and the client trusts this key and no other
+struct TunnelAESConfigs
+//-----------------------------------------------------------------------------
+{
+	TunnelAESConfigs()
+	{
+		Waiting.bAESPayload    = true;
+		Waiting.ServerIdentity = std::make_shared<KEd25519Key>(true);
+
+		auto sIdentity = Waiting.ServerIdentity->GetPublicKeyRaw();
+
+		Client.bAESPayload   = true;
+		Client.TrustCallback = [sIdentity](KStringView sHostPort, KStringView sRawPubKey, KStringView sFingerprint)
+		{
+			return sRawPubKey == sIdentity;
+		};
+	}
+
+	KTunnel::Config Waiting { TunnelPlainConfig() };
+	KTunnel::Config Client;
+
+}; // TunnelAESConfigs
+
+//-----------------------------------------------------------------------------
+/// what both tunnel sides report about a login
+struct TunnelLoginResult
+//-----------------------------------------------------------------------------
+{
+	/// empty if the client logged in, else its error
+	KString sClientError;
+	/// empty if the waiting side accepted the login, else its error
+	KString sWaitingError;
+
+}; // TunnelLoginResult
+
+//-----------------------------------------------------------------------------
+/// One login at a waiting tunnel side, without any connection through the tunnel.
+/// The tunnel ends again right after the login.
+TunnelLoginResult RunTunnelLogin(KTunnel::Config WaitingConfig, KTunnel::Config ClientConfig, KStringView sSecret = s_sTunnelSecret)
+//-----------------------------------------------------------------------------
+{
+	TunnelLoginResult Result;
+	EndToEndState     State;
+
+	TunnelExposedServer Exposed(false, State, std::move(WaitingConfig));
+
+	if (!Exposed.Start(chrono::seconds(5), false))
+	{
+		Result.sClientError = "cannot start the tunnel listener";
+		return Result;
+	}
+
+	std::unique_ptr<KIOStreamSocket> Link = std::make_unique<KTCPStream>(KTCPEndPoint(kFormat("127.0.0.1:{}", Exposed.GetPort())),
+	                                                                     KStreamOptions(chrono::seconds(5)));
+
+	if (!Link->Good())
+	{
+		Result.sClientError = kFormat("cannot connect to the tunnel listener: {}", Link->GetLastError());
+		return Result;
+	}
+
+	std::unique_ptr<KTunnel> Client;
+
+	try
+	{
+		// returns once the waiting side acknowledged the login
+		Client = std::make_unique<KTunnel>(std::move(ClientConfig), std::move(Link), s_sTunnelNode, sSecret);
+	}
+	catch (const std::exception& ex)
+	{
+		Result.sClientError = ex.what();
+	}
+
+	if (Client)
+	{
+		// the waiting side ends with an error when it loses the tunnel
+		State.bStopping = true;
+		Client.reset();
+	}
+
+	// waits for the session of the waiting side
+	Exposed.Stop();
+
+	Result.sWaitingError = State.sErrors;
+
+	return Result;
+
+} // RunTunnelLogin
+
+#endif // DEKAF2_HAS_ED25519 && DEKAF2_HAS_X25519
+
 } // end of anonymous namespace
 
 TEST_CASE("KTunnel end to end")
@@ -669,6 +774,124 @@ TEST_CASE("KTunnel end to end")
 		CHECK ( RunTunnelEndToEnd(true, iConnections, iSize) == "" );
 	}
 }
+
+#if DEKAF2_HAS_ED25519 && DEKAF2_HAS_X25519
+TEST_CASE("KTunnel AES handshake")
+{
+	TunnelAESConfigs Configs;
+
+	SECTION("connections through a tunnel with encrypted payload")
+	{
+		CHECK ( RunTunnelEndToEnd(false, 2, 256 * 1024, Configs.Waiting, Configs.Client) == "" );
+	}
+
+	SECTION("the client gets the identity of the waiting side to decide about")
+	{
+		auto sIdentity = Configs.Waiting.ServerIdentity->GetPublicKeyRaw();
+
+		KString     sSeenHostPort;
+		KString     sSeenKey;
+		KString     sSeenFingerprint;
+		std::size_t iAsked { 0 };
+
+		Configs.Client.TrustCallback = [&](KStringView sHostPort, KStringView sRawPubKey, KStringView sFingerprint)
+		{
+			sSeenHostPort    = sHostPort;
+			sSeenKey         = sRawPubKey;
+			sSeenFingerprint = sFingerprint;
+			++iAsked;
+			return true;
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError  == "" );
+		CHECK ( Result.sWaitingError == "" );
+		CHECK ( iAsked               == 1  );
+		CHECK ( sSeenKey             == sIdentity );
+		CHECK ( sSeenFingerprint     == KTunnel::FormatFingerprint(sIdentity) );
+		CHECK ( sSeenHostPort.starts_with("127.0.0.1:") );
+	}
+
+	SECTION("the client sends no password to an identity it does not trust")
+	{
+		std::atomic<bool> bAskedForPassword { false };
+
+		Configs.Waiting.AuthCallback = [&bAskedForPassword](KStringView sNode, KStringView sSecret)
+		{
+			bAskedForPassword = true;
+			return true;
+		};
+
+		Configs.Client.TrustCallback = [](KStringView sHostPort, KStringView sRawPubKey, KStringView sFingerprint)
+		{
+			return false;
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError.contains("not trusted") );
+		CHECK ( Result.sWaitingError != ""                  );
+		CHECK ( bAskedForPassword    == false               );
+	}
+
+	SECTION("a client without trust callback does not log in")
+	{
+		Configs.Client.TrustCallback = nullptr;
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError.contains("TrustCallback") );
+		CHECK ( Result.sWaitingError != ""                    );
+	}
+
+	SECTION("the waiting side refuses a wrong password")
+	{
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client, "not the secret");
+
+		CHECK ( Result.sClientError != ""                        );
+		CHECK ( Result.sWaitingError.contains("login rejected")  );
+	}
+
+	SECTION("the waiting side asks its callback about node and password")
+	{
+		KString sSeenNode;
+		KString sSeenSecret;
+
+		Configs.Waiting.AuthCallback = [&](KStringView sNode, KStringView sSecret)
+		{
+			sSeenNode   = sNode;
+			sSeenSecret = sSecret;
+			return false;
+		};
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError != ""                       );
+		CHECK ( Result.sWaitingError.contains("login rejected") );
+		CHECK ( sSeenNode            == s_sTunnelNode           );
+		CHECK ( sSeenSecret          == s_sTunnelSecret         );
+	}
+
+	SECTION("a waiting side without identity key takes no login")
+	{
+		Configs.Waiting.ServerIdentity.reset();
+
+		auto Result = RunTunnelLogin(Configs.Waiting, Configs.Client);
+
+		CHECK ( Result.sClientError != ""                        );
+		CHECK ( Result.sWaitingError.contains("ServerIdentity")  );
+	}
+
+	SECTION("both sides have to agree on the payload encryption")
+	{
+		auto Result = RunTunnelLogin(TunnelPlainConfig(), Configs.Client);
+
+		CHECK ( Result.sClientError  != "" );
+		CHECK ( Result.sWaitingError != "" );
+	}
+}
+#endif
 
 TEST_CASE("KTunnel stop")
 {

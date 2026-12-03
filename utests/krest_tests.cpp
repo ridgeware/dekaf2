@@ -6,10 +6,15 @@
 #include <dekaf2/http/server/kcgistream.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/net/tcp/ktcpstream.h>
+#include <dekaf2/net/tls/ktlsstream.h>
+#include <dekaf2/net/tls/ktlscontext.h>
 #include <dekaf2/net/util/kstreamoptions.h>
+#include <dekaf2/crypto/rsa/krsacert.h>
+#include <dekaf2/crypto/rsa/krsakey.h>
 #include <dekaf2/rest/serving/kcompressioncache.h>
 #include <dekaf2/rest/serving/kwebserverpermissions.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <openssl/opensslv.h>
 #include <algorithm>
 #include <atomic>
 #include <random>
@@ -1083,6 +1088,67 @@ TEST_CASE("KREST second Execute")
 	Request(Second);
 	CHECK   ( Status(Second).starts_with("HTTP/1.1 200") );
 }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+TEST_CASE("KREST TLS groups")
+{
+	KRSAKey  Key(2048);
+	KRSACert Cert;
+	REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
+
+	KRESTRoutes Routes;
+
+	Routes.AddRoute({ KHTTPMethod::GET, false, "/group", [](KRESTServer& http)
+	{
+		http.Response.Headers.Set(KHTTPHeader::CONTENT_TYPE, KMIME::TEXT_PLAIN);
+		http.SetRawOutput("ok");
+	}});
+
+	KREST::Options Options;
+	Options.Type                 = KREST::HTTP;
+	Options.iPort                = 0;
+	Options.sBindAddress         = "127.0.0.1";
+	Options.Timeout              = chrono::seconds(2);
+	Options.bBlocking            = false;
+	Options.bCreateEphemeralCert = false;
+	Options.bPEMsAreFilenames    = false;
+	Options.sCert                = Cert.GetPEM();
+	Options.sKey                 = Key.GetPEM(true);
+	Options.sTLSGroups           = "secp384r1";
+
+	KREST REST;
+	REQUIRE ( REST.Execute(Options, Routes) );
+
+	// requests the route with a client that offers sGroups, and returns the status line
+	auto Status = [&REST](KStringView sGroups) -> KString
+	{
+		KString sLine;
+
+		KTLSContext Client(false);
+		REQUIRE ( Client.SetGroups(sGroups) == true );
+
+		KTLSStream Stream(Client, chrono::seconds(2));
+
+		if (Stream.Connect(KTCPEndPoint(kFormat("127.0.0.1:{}", REST.GetPort())), KStreamOptions(chrono::seconds(2))))
+		{
+			Stream.Write("GET /group HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").Flush();
+			Stream.ReadLine(sLine);
+		}
+
+		return sLine;
+	};
+
+	CHECK ( Status("secp384r1").starts_with("HTTP/1.1 200") );
+	CHECK ( Status("secp256r1") == "" );
+
+	// a list that the TLS library refuses
+	Options.sTLSGroups = "NoSuchGroup";
+
+	KREST Refused;
+	CHECK ( Refused.Execute(Options, Routes) == false );
+	CHECK ( Refused.GetLastError().contains("NoSuchGroup") );
+}
+#endif
 
 #ifdef DEKAF2_IS_LINUX
 // needs /dev/full, which only Linux has

@@ -261,6 +261,18 @@ public:
 	}
 
 	//-----------------------------------------------------------------------------
+	/// Set the key exchange groups for TLS, see KTLSContext::SetGroups() (if empty, the
+	/// groups of the TLS library are used, which a system configuration may have replaced).
+	/// With OpenSSL >= 3.5 the name "DEFAULT" selects the built-in list of the TLS library,
+	/// whatever the system configuration says. A list that the TLS library refuses makes
+	/// Start() fail.
+	void SetTLSGroups(KString sTLSGroups)
+	//-----------------------------------------------------------------------------
+	{
+		m_sTLSGroups = std::move(sTLSGroups);
+	}
+
+	//-----------------------------------------------------------------------------
 	/// Set the SAN policy for self-signed certificates
 	void SetSelfSignedCertSANPolicy(SelfSignedCertSANPolicy Policy)
 	//-----------------------------------------------------------------------------
@@ -560,6 +572,7 @@ private:
 	KString           m_sPassword;
 	KString           m_sDHPrimes;
 	KString           m_sAllowedCipherSuites;
+	KString           m_sTLSGroups;
 	std::future<int>  m_ResultAsFuture;
 	std::atomic<int>  m_iStarted              {     0 };
 	uint16_t          m_iPort                 {     0 };

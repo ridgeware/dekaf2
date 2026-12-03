@@ -183,6 +183,14 @@ public:
 		/// suites, they will be applied as matching (refer to the OpenSSL documentation).
 		/// defaults to "PFS", which selects all suites with Perfect Forward Secrecy and GCM or POLY1305
 		KString sAllowedCipherSuites { "PFS" };
+		/// key exchange groups for TLS in preference order, colon separated (refer to
+		/// KTLSContext::SetGroups()). Leave empty for the groups of the TLS library - a system
+		/// configuration may have replaced those by a list of its own, e.g. the TLS policy of
+		/// Amazon Linux 2023 by one without a hybrid group.
+		/// With OpenSSL >= 3.5 the name "DEFAULT" selects the built-in list of the TLS library,
+		/// which has the hybrid group X25519MLKEM768, whatever the system configuration says.
+		/// An older TLS library refuses the name, and the server does not start.
+		KString sTLSGroups;
 		/// Policy for Subject Alternative Names in self-signed certificates.
 		/// AllLocalNets includes all local non-loopback IPs (default), LocalhostOnly only
 		/// includes localhost, Manual only uses explicitly added domains.

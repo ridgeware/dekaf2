@@ -495,6 +495,11 @@ bool KTCPServer::SetupTLSContext()
 		return SetError(m_TLSContext->CopyLastError()); // already logged
 	}
 
+	if (!m_TLSContext->SetGroups(m_sTLSGroups))
+	{
+		return SetError(m_TLSContext->CopyLastError()); // already logged
+	}
+
 	if (m_HTTPVersion & KHTTPVersion::http2)
 	{
 		m_TLSContext->SetAllowHTTP2(m_HTTPVersion & KHTTPVersion::http11);

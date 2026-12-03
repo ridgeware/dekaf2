@@ -424,6 +424,7 @@ bool KREST::ExecuteRequest(const Options& Options, const KRESTRoutes& Routes)
 						}
 					}
 					m_Server->SetAllowedCipherSuites(Options.sAllowedCipherSuites);
+					m_Server->SetTLSGroups(Options.sTLSGroups);
 				}
 
 				if (!Options.ACMEDomains.empty())

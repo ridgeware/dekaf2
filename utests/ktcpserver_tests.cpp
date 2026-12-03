@@ -2,10 +2,15 @@
 
 #include <dekaf2/net/tcp/ktcpserver.h>
 #include <dekaf2/net/tcp/ktcpstream.h>
+#include <dekaf2/net/tls/ktlsstream.h>
+#include <dekaf2/net/tls/ktlscontext.h>
+#include <dekaf2/crypto/rsa/krsacert.h>
+#include <dekaf2/crypto/rsa/krsakey.h>
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/time/duration/kduration.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/threading/primitives/kthreadsafe.h>
+#include <openssl/opensslv.h>
 #include <atomic>
 #include <thread>
 
@@ -40,8 +45,8 @@ class EchoServer : public KTCPServer
 
 public:
 
-	EchoServer(uint16_t iPort)
-	: KTCPServer(iPort, false, 5)
+	EchoServer(uint16_t iPort, bool bTLS = false)
+	: KTCPServer(iPort, bTLS, 5)
 	{
 	}
 
@@ -75,6 +80,38 @@ bool Echo(KStringView sEndpoint)
 	KString sLine;
 	return Stream.ReadLine(sLine) && sLine == "ping";
 }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+// connects with a TLS client that offers sGroups, and returns the key exchange
+// group of the connection if the server echoes a line, else an empty string
+KString EchoTLS(uint16_t iPort, KStringView sGroups)
+{
+	KTLSContext Client(false);
+
+	if (!Client.SetGroups(sGroups))
+	{
+		return {};
+	}
+
+	KTLSStream Stream(Client, chrono::seconds(2));
+
+	if (!Stream.Connect(KTCPEndPoint(kFormat("127.0.0.1:{}", iPort)), KStreamOptions(chrono::seconds(2))))
+	{
+		return {};
+	}
+
+	Stream.WriteLine("ping").Flush();
+
+	KString sLine;
+
+	if (!Stream.ReadLine(sLine) || sLine != "ping")
+	{
+		return {};
+	}
+
+	return Stream.GetTLSGroup();
+}
+#endif
 
 } // end of anonymous namespace
 
@@ -179,6 +216,78 @@ TEST_CASE("KTCPServer ephemeral port")
 		Server.Stop();
 	}
 }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+TEST_CASE("KTCPServer TLS groups")
+{
+	KRSAKey  Key(2048);
+	KRSACert Cert;
+	REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
+
+	// without a setting the server takes the groups of the TLS library
+	{
+		EchoServer Server(0, true);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		CHECK ( EchoTLS(Server.GetPort(), "secp256r1") == "secp256r1" );
+		CHECK ( EchoTLS(Server.GetPort(), "secp384r1") == "secp384r1" );
+	}
+
+	// with a setting it accepts these groups only
+	{
+		EchoServer Server(0, true);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		Server.SetTLSGroups("secp384r1");
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		CHECK ( EchoTLS(Server.GetPort(), "secp384r1")           == "secp384r1" );
+		CHECK ( EchoTLS(Server.GetPort(), "secp256r1")           == ""          );
+		// the client sends a key share for its first group, and the server asks for the second
+		CHECK ( EchoTLS(Server.GetPort(), "secp256r1:secp384r1") == "secp384r1" );
+	}
+
+	// a list that the TLS library refuses
+	{
+		EchoServer Server(0, true);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		Server.SetTLSGroups("secp384r1:NoSuchGroup");
+
+		CHECK ( Server.Start(chrono::seconds(2), false) == false );
+		CHECK ( Server.GetLastError().contains("NoSuchGroup") );
+	}
+
+	// a hybrid group with ML-KEM, if the TLS library has it - the TLS policy of
+	// a system may leave it out of its defaults, the setting of the server adds it
+	KTLSContext Probe(false);
+	bool bHaveHybrid = Probe.SetGroups("X25519MLKEM768");
+
+	if (bHaveHybrid)
+	{
+		EchoServer Server(0, true);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		Server.SetTLSGroups("X25519MLKEM768:secp384r1");
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		CHECK ( EchoTLS(Server.GetPort(), "X25519MLKEM768") == "X25519MLKEM768" );
+		CHECK ( EchoTLS(Server.GetPort(), "secp384r1")      == "secp384r1"      );
+		CHECK ( EchoTLS(Server.GetPort(), "secp256r1")      == ""               );
+	}
+
+	// the name DEFAULT (OpenSSL >= 3.5) selects the built-in list of the TLS library, which
+	// has the hybrid group, also where the TLS policy of the system has replaced that list
+	if (bHaveHybrid && Probe.SetGroups("DEFAULT"))
+	{
+		EchoServer Server(0, true);
+		REQUIRE ( Server.SetTLSCertificates(Cert.GetPEM(), Key.GetPEM(true)) );
+		Server.SetTLSGroups("DEFAULT");
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+
+		CHECK ( EchoTLS(Server.GetPort(), "X25519MLKEM768") == "X25519MLKEM768" );
+		CHECK ( EchoTLS(Server.GetPort(), "secp384r1")      == "secp384r1"      );
+	}
+}
+#endif
 
 TEST_CASE("KTCPServer stop while accepting", "[.stress]")
 {

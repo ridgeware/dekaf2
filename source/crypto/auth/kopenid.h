@@ -84,7 +84,7 @@ public:
 	const KRSAKey& GetRSAKey(KStringView sKeyID, KStringView sAlgorithm, KStringView sKeyDigest, KStringView sUseType = "sig") const;
 
 	/// verify a JWT signature using the key identified by sKeyID/sAlgorithm.
-	/// Supports RS256/RS384/RS512 (RSA), ES256 (ECDSA P-256), and EdDSA (Ed25519).
+	/// Supports RS256/RS384/RS512 (RSA), ES256 (ECDSA P-256), ES384 (ECDSA P-384), and EdDSA (Ed25519).
 	/// Does not change this object, so several threads may verify with one key set.
 	/// @param sKeyID     the "kid" from the JWT header
 	/// @param sAlgorithm the "alg" from the JWT header

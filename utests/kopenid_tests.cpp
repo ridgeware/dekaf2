@@ -215,6 +215,45 @@ TEST_CASE("KOpenIDKeys")
 	}
 
 #if DEKAF2_HAS_ED25519
+	SECTION("ES384: JWK parse + VerifySignature")
+	{
+		KECKey Key(KECKey::Curve::P384);
+		REQUIRE_FALSE ( Key.empty() );
+
+		// the same P-384 key under two key IDs: once with its algorithm,
+		// and once with the algorithm of the curve P-256
+		KJSON jwks = { {"keys", KJSON::array({
+			Key.GetPublicJWK("test-ec384"),
+			Key.GetPublicJWK("test-mislabeled", "ES256")
+		})} };
+
+		KOpenIDKeys Keys(jwks);
+		CHECK ( Keys.IsValid() );
+		CHECK ( Keys.size() == 2 );
+
+		KStringView sData = "eyJhbGciOiJFUzM4NCJ9.eyJzdWIiOiJ0ZXN0In0";
+		KECSign Signer;
+		auto sSig = Signer.Sign(Key, sData);
+		REQUIRE ( sSig.size() == 96 );
+
+		// positive verification
+		CHECK ( Keys.VerifySignature("test-ec384", "ES384", "", sData, sSig) );
+
+		// the algorithm of the token is not the one of the key
+		CHECK_FALSE ( Keys.VerifySignature("test-ec384", "ES256", "", sData, sSig) );
+
+		// ES256 with a key that is not on the curve P-256
+		CHECK_FALSE ( Keys.VerifySignature("test-mislabeled", "ES256", "", sData, sSig) );
+
+		// tampered signature
+		KString sTampered = sSig;
+		sTampered[95] ^= 0x01;
+		CHECK_FALSE ( Keys.VerifySignature("test-ec384", "ES384", "", sData, sTampered) );
+
+		// tampered data
+		CHECK_FALSE ( Keys.VerifySignature("test-ec384", "ES384", "", "tampered.data", sSig) );
+	}
+
 	SECTION("EdDSA: JWK parse + VerifySignature")
 	{
 		// generate an Ed25519 key pair
@@ -432,14 +471,14 @@ EBrURx/EsHSk
 				{"x",   KBase64Url::Encode(KStringView(sPubRaw.data() + 1,  32))},
 				{"y",   KBase64Url::Encode(KStringView(sPubRaw.data() + 33, 32))},
 				{"kid", "test-ec"},
-				{"alg", "ES384"},
+				{"alg", "ES512"},
 				{"use", "sig"}
 			}
 		}} };
 
 		KOpenIDKeys Keys(jwks);
-		// key is loaded (kty=EC is accepted), but alg=ES384 won't match ES256 dispatch
-		CHECK_FALSE ( Keys.VerifySignature("test-ec", "ES384", "", "data", "sig") );
+		// key is loaded (kty=EC is accepted), but alg=ES512 has no dispatch
+		CHECK_FALSE ( Keys.VerifySignature("test-ec", "ES512", "", "data", "sig") );
 	}
 }
 

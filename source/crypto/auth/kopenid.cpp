@@ -77,7 +77,7 @@ KOpenIDKeys::WebKey::WebKey(const KJSON& parms)
 	}
 	else if (sKeyType == "EC")
 	{
-		// P-256 only, any other curve leaves the key empty
+		// P-256 and P-384, any other curve leaves the key empty
 		ECKey.CreateFromJWK(parms);
 	}
 #if DEKAF2_HAS_ED25519
@@ -126,7 +126,7 @@ KOpenIDKeys::KOpenIDKeys (const KURL& URL)
 				{
 					auto& sKeyType = kjson::GetStringRef(it, "kty");
 
-					// accept RSA, EC (P-256), and OKP (Ed25519) keys
+					// accept RSA, EC (P-256, P-384), and OKP (Ed25519) keys
 					if (sKeyType == "RSA" || sKeyType == "EC" || sKeyType == "OKP")
 					{
 #ifdef DEKAF2_WRAPPED_KJSON
@@ -266,11 +266,11 @@ bool KOpenIDKeys::VerifySignature(KStringView sKeyID, KStringView sAlgorithm, KS
 		KRSAVerify V(KRSAVerify::SHA512, sData);
 		bVerified = V.Verify(wk.RSAKey, sSignature);
 	}
-	// ECDSA P-256
-	else if (sAlgorithm == "ES256")
+	// ECDSA P-256 and P-384 - the key has to be on the curve of the algorithm
+	else if (sAlgorithm == "ES256" || sAlgorithm == "ES384")
 	{
 		KECVerify V;
-		bVerified = V.Verify(wk.ECKey, sData, sSignature);
+		bVerified = wk.ECKey.GetJWSAlgorithm() == sAlgorithm && V.Verify(wk.ECKey, sData, sSignature);
 	}
 #if DEKAF2_HAS_ED25519
 	// Ed25519

@@ -112,6 +112,72 @@ static KString to_string(const endpoint_type& endpoint)
 	}
 }
 
+namespace {
+
+//-----------------------------------------------------------------------------
+/// Opens an acceptor at the endpoint. Throws like the constructor of the
+/// acceptor if that fails.
+std::shared_ptr<tcp::acceptor> OpenAcceptor(boost::asio::io_service& asio, const tcp::endpoint& Endpoint)
+//-----------------------------------------------------------------------------
+{
+#ifdef DEKAF2_IS_MACOS
+	if (Endpoint.port() == 0 && Endpoint.address().is_v6() && Endpoint.address().is_unspecified())
+	{
+		// macOS picks the port of a dual stack listener by looking at the IPv6
+		// sockets only, and hands out one that another program listens at on an
+		// IPv4 address. IPv4 connections to this port then reach the other program.
+		// The bind to an explicit port is refused in this case, unless reuse_addr
+		// is set. So this takes the port number from a first bind, and binds the
+		// acceptor to that number without reuse_addr, and to the next number if
+		// that is refused.
+		boost::system::error_code ec;
+
+		for (int iAttempt = 0; iAttempt < 100; ++iAttempt)
+		{
+			tcp::endpoint Picked;
+
+			{
+				tcp::acceptor Pick(asio, Endpoint, false);
+				Picked = tcp::endpoint(Endpoint.address(), Pick.local_endpoint().port());
+			}
+
+			auto acceptor = std::make_shared<tcp::acceptor>(asio);
+
+			acceptor->open(Picked.protocol(), ec);
+
+			if (!ec)
+			{
+				acceptor->bind(Picked, ec);
+			}
+
+			if (!ec)
+			{
+				acceptor->listen(boost::asio::socket_base::max_listen_connections, ec);
+			}
+
+			if (!ec)
+			{
+				return acceptor;
+			}
+
+			if (ec != boost::asio::error::address_in_use)
+			{
+				break;
+			}
+
+			kDebug(2, "port {} is in use on another address, trying the next", Picked.port());
+		}
+
+		DEKAF2_THROW(boost::system::system_error(ec, "bind"));
+	}
+#endif
+
+	return std::make_shared<tcp::acceptor>(asio, Endpoint, true); // true means reuse_addr
+
+} // OpenAcceptor
+
+} // end of anonymous namespace
+
 //-----------------------------------------------------------------------------
 /// Builds the X509v3 SAN string for a self-signed certificate based on the
 /// given policy and optional explicit domain list.
@@ -578,7 +644,7 @@ bool KTCPServer::SetupTCPAcceptors()
 			kDebug(2, "opening {} listener on {}:{}", IsTLS() ? "TLS" : "TCP", m_BindAddress.ToString(true), m_iPort);
 
 			tcp::endpoint local_endpoint(detail::kToAsioAddress(m_BindAddress), m_iPort);
-			auto acceptor = std::make_shared<tcp::acceptor>(m_asio, local_endpoint, true); // true means reuse_addr
+			auto acceptor = OpenAcceptor(m_asio, local_endpoint);
 			AddAcceptor(std::move(acceptor));
 		}
 		DEKAF2_CATCH(const std::exception& e)
@@ -594,7 +660,7 @@ bool KTCPServer::SetupTCPAcceptors()
 			kDebug(2, "opening {} listener on port {}, asking for dual stack", IsTLS() ? "TLS" : "TCP", m_iPort);
 
 			tcp::endpoint local_endpoint(tcp::v6(), m_iPort);
-			auto acceptor = std::make_shared<tcp::acceptor>(m_asio, local_endpoint, true); // true means reuse_addr
+			auto acceptor = OpenAcceptor(m_asio, local_endpoint);
 
 			boost::asio::ip::v6_only v6_only(false);
 			acceptor->get_option(v6_only);

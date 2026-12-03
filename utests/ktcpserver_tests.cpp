@@ -12,7 +12,9 @@
 #include <dekaf2/threading/primitives/kthreadsafe.h>
 #include <openssl/opensslv.h>
 #include <atomic>
+#include <memory>
 #include <thread>
+#include <vector>
 
 using namespace dekaf2;
 
@@ -216,6 +218,81 @@ TEST_CASE("KTCPServer ephemeral port")
 		Server.Stop();
 	}
 }
+
+#ifdef DEKAF2_IS_MACOS
+
+namespace {
+
+// takes a connection and closes it without an answer
+class SilentServer : public KTCPServer
+{
+
+public:
+
+	SilentServer(uint16_t iPort)
+	: KTCPServer(iPort, false, 2)
+	{
+	}
+
+protected:
+
+	void Session(KStream& stream, KStringView sRemoteEndPoint, int iSocketFd) override
+	{
+	}
+
+}; // SilentServer
+
+} // end of anonymous namespace
+
+TEST_CASE("KTCPServer ephemeral port next to IPv4 listeners")
+{
+	// macOS picks the port of a dual stack listener without a look at the IPv4
+	// listeners of other programs, and it hands the ports out in ascending order.
+	// So listeners at the loopback address on every second port ahead are in the
+	// way of the next picks.
+	uint16_t iNext { 0 };
+
+	{
+		EchoServer Probe(0);
+		REQUIRE ( Probe.Start(chrono::seconds(2), false) == true );
+		iNext = Probe.GetPort();
+		Probe.Stop();
+	}
+
+	std::vector<std::unique_ptr<SilentServer>> Others;
+
+	for (uint32_t iPort = iNext + 2u; iPort < iNext + 40u && iPort <= 65535; iPort += 2)
+	{
+		auto Other = std::make_unique<SilentServer>(static_cast<uint16_t>(iPort));
+		Other->SetBindAddress("127.0.0.1");
+
+		// a port that somebody else has is left out
+		if (Other->Start(chrono::seconds(2), false))
+		{
+			Others.push_back(std::move(Other));
+		}
+		else
+		{
+			Other->Stop();
+		}
+	}
+
+	for (int iServer = 0; iServer < 8; ++iServer)
+	{
+		EchoServer Server(0);
+		REQUIRE ( Server.Start(chrono::seconds(2), false) == true );
+		// the answer comes from this server, and not from one of the others
+		CHECK   ( Echo(kFormat("127.0.0.1:{}", Server.GetPort())) == true );
+		Server.Stop();
+	}
+
+	for (auto& Other : Others)
+	{
+		Other->Stop();
+	}
+}
+
+#endif // DEKAF2_IS_MACOS
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 TEST_CASE("KTCPServer TLS groups")

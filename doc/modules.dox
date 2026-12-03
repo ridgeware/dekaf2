@@ -269,6 +269,10 @@
 /// @ingroup crypto
 /// @brief HKDF and other key derivation functions.
 
+/// @defgroup crypto_pqc Post-Quantum
+/// @ingroup crypto
+/// @brief ML-KEM key encapsulation.
+
 /// @defgroup crypto_random Random
 /// @ingroup crypto
 /// @brief Cryptographically secure random number generation.

@@ -171,6 +171,7 @@
 #include <dekaf2/util/metrics/kmetrics.h>
 #include <dekaf2/util/metrics/kmetricscollectors.h>
 #include <dekaf2/web/url/kmime.h>
+#include <dekaf2/crypto/pqc/kmlkem.h>
 #include <dekaf2/io/streams/kmodifyingstreambuf.h>
 #include <dekaf2/core/strings/kmpsearch.h>
 #include <dekaf2/net/mqtt/kmqttclient.h>

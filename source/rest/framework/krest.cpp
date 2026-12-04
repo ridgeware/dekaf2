@@ -48,6 +48,7 @@
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/core/types/kscopeguard.h>
 #include <dekaf2/util/metrics/kmetricscollectors.h>
+#include <dekaf2/web/acme/kacmemanager.h>
 #include <utility>
 
 DEKAF2_NAMESPACE_BEGIN
@@ -429,12 +430,22 @@ bool KREST::ExecuteRequest(const Options& Options, const KRESTRoutes& Routes)
 
 				if (!Options.ACMEDomains.empty())
 				{
+					KAcmeManager::Options ACME;
+					ACME.Domains         = Options.ACMEDomains;
+					ACME.sStorageDir     = Options.sACMEStorage;
+					ACME.Acme.sContact   = Options.sACMEContact;
+					ACME.Acme.bVerifyTLS = Options.bACMEVerifyTLS;
+					ACME.Acme.Keys       = Options.ACMEKeys;
+					ACME.Acme.iKeyLength = Options.iACMEKeyLength;
+					ACME.Acme.Curve      = Options.ACMECurve;
+
+					if (!Options.sACMEDirectoryURL.empty())
+					{
+						ACME.Acme.sDirectoryURL = Options.sACMEDirectoryURL;
+					}
+
 					// also called without TLS, for its clear error message
-					if (!m_Server->SetACME(Options.ACMEDomains,
-					                       Options.sACMEContact,
-					                       Options.sACMEDirectoryURL,
-					                       Options.sACMEStorage,
-					                       Options.bACMEVerifyTLS))
+					if (!m_Server->SetACMEManager(std::make_unique<KAcmeManager>(std::move(ACME))))
 					{
 						return SetError(m_Server->CopyLastError());
 					}

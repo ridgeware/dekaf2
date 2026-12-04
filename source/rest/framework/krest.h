@@ -46,6 +46,7 @@
 #include <dekaf2/net/util/kpoll.h>
 #include <dekaf2/http/websocket/kwebsocket.h>
 #include <dekaf2/rest/limits/kconnectionlimiter.h>
+#include <dekaf2/web/acme/kacmeclient.h>
 #include <dekaf2/core/errors/kerror.h>
 #include <csignal>
 
@@ -213,6 +214,15 @@ public:
 		/// verify the ACME directory endpoint's CA - disable for test servers
 		/// like Pebble with their own test CA
 		bool bACMEVerifyTLS { true };
+		/// the type of newly created ACME account and certificate keys, default RSA.
+		/// A stored account key keeps the type it was created with, and a stored
+		/// certificate stays in use until its renewal.
+		KAcmeClient::KeyType ACMEKeys { KAcmeClient::KeyType::RSA };
+		/// key length for newly created RSA keys of ACME
+		uint16_t iACMEKeyLength { 2048 };
+		/// the curve for newly created EC keys of ACME, default P-256. Not every CA takes
+		/// every curve: Let's Encrypt takes keys on P-256 and P-384, none on P-521.
+		KECKey::Curve ACMECurve { KECKey::Curve::P256 };
 		/// do we want to poll connections for disconnects?
 		bool bPollForDisconnect { false };
 		/// additional callback function to call in case of disconnect, argument is the thread ID

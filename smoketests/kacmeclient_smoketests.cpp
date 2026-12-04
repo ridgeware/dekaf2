@@ -594,3 +594,50 @@ TEST_CASE("KTCPServer_SetACMEManager")
 
 #endif
 }
+
+TEST_CASE("KREST_ACME_EC_P384")
+{
+#if !DEKAF2_SMOKETEST_HAS_TLS_ALPN
+
+	WARN("tls-alpn-01 needs at least OpenSSL 1.1.1 on the server side - skipping");
+
+#else
+
+	AcmeEnv Env;
+
+	if (!Env.HaveServer())
+	{
+		WARN("no ACME server at " << Env.sDirectory << " - skipping (start Pebble, see comment in this file)");
+		return;
+	}
+
+	KTempDir Tmp;
+
+	// the server starts with this self-signed cert
+	KRSAKey  Key(2048);
+	KRSACert Cert;
+	REQUIRE ( Cert.Create(Key, "localhost", "US", "", "DNS:localhost,IP:127.0.0.1") );
+
+	KRESTRoutes Routes;
+
+	KREST::Options RESTOptions;
+	RESTOptions.Type              = KREST::HTTP;
+	RESTOptions.iPort             = Env.iPort;
+	RESTOptions.bBlocking         = false;
+	RESTOptions.bPEMsAreFilenames = false;
+	RESTOptions.sCert             = Cert.GetPEM();
+	RESTOptions.sKey              = Key.GetPEM(true);
+	RESTOptions.ACMEDomains       = { Env.sDomain };
+	RESTOptions.sACMEDirectoryURL = Env.sDirectory;
+	RESTOptions.sACMEStorage      = Tmp.Name();
+	RESTOptions.bACMEVerifyTLS    = Env.bVerify;
+	RESTOptions.ACMEKeys          = KAcmeClient::KeyType::EC;
+	RESTOptions.ACMECurve         = KECKey::Curve::P384;
+
+	KREST REST;
+	REQUIRE ( REST.Execute(RESTOptions, Routes) == true );
+
+	CheckIssuedOnP384(Env, Tmp.Name());
+
+#endif
+}

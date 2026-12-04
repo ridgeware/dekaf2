@@ -123,5 +123,23 @@ TEST_CASE("KAcmeManager")
 		CHECK ( Server.SetACME({ "alpha.test" }, "", NoDirectory, Tmp.Name(), false) == true );
 	}
 
+	SECTION("SetACMEManager")
+	{
+		KTempDir Tmp;
+
+		auto Options = TestOptions(Tmp.Name(), "alpha.test");
+		Options.Acme.Keys  = KAcmeClient::KeyType::EC;
+		Options.Acme.Curve = KECKey::Curve::P384;
+
+		// plain TCP servers cannot do ACME
+		KTCPServer Plain(0, /*bTLS*/false, 5, false);
+		CHECK ( Plain.SetACMEManager(std::make_unique<KAcmeManager>(Options))  == false );
+
+		// a TLS server takes a manager, but not an empty pointer
+		KTCPServer Server(0, /*bTLS*/true, 5, false);
+		CHECK ( Server.SetACMEManager({})                                      == false );
+		CHECK ( Server.SetACMEManager(std::make_unique<KAcmeManager>(Options)) == true  );
+	}
+
 #endif
 }

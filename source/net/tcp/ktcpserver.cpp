@@ -579,11 +579,6 @@ bool KTCPServer::SetupTLSContext()
 bool KTCPServer::SetACME(std::vector<KString> Domains, KString sContact, KString sDirectoryURL, KString sStorageDir, bool bVerifyTLS)
 //-----------------------------------------------------------------------------
 {
-	if (!IsTLS())
-	{
-		return SetError("ACME needs a TLS server");
-	}
-
 	if (Domains.empty())
 	{
 		return SetError("no domains");
@@ -600,11 +595,29 @@ bool KTCPServer::SetACME(std::vector<KString> Domains, KString sContact, KString
 		Options.Acme.sDirectoryURL = std::move(sDirectoryURL);
 	}
 
-	m_AcmeManager = std::make_unique<KAcmeManager>(std::move(Options));
+	return SetACMEManager(std::make_unique<KAcmeManager>(std::move(Options)));
+
+} // SetACME
+
+//-----------------------------------------------------------------------------
+bool KTCPServer::SetACMEManager(std::unique_ptr<KAcmeManager> Manager)
+//-----------------------------------------------------------------------------
+{
+	if (!IsTLS())
+	{
+		return SetError("ACME needs a TLS server");
+	}
+
+	if (!Manager)
+	{
+		return SetError("no ACME manager");
+	}
+
+	m_AcmeManager = std::move(Manager);
 
 	return true;
 
-} // SetACME
+} // SetACMEManager
 
 //-----------------------------------------------------------------------------
 bool KTCPServer::SetupTCPAcceptors()

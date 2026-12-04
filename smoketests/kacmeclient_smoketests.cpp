@@ -83,6 +83,7 @@ struct PeerInfo
 	KString sSubject;
 	KString sIssuer;
 	KString sSerial;
+	int     iKeyBits { 0 };
 	bool    bOK { false };
 
 }; // PeerInfo
@@ -141,6 +142,8 @@ PeerInfo GetPeerInfo(uint16_t iPort, KStringView sSNI)
 	Info.sSerial.assign(reinterpret_cast<const char*>(Serial->data),
 	                    static_cast<std::size_t>(Serial->length));
 #endif
+
+	Info.iKeyBits = ::EVP_PKEY_bits(::X509_get0_pubkey(Peer));
 
 	::X509_free(Peer);
 
@@ -510,6 +513,82 @@ TEST_CASE("KTCPServer_SetACME")
 	}
 
 	CHECK ( bIssued == true );
+
+	Server.Stop();
+
+#endif
+}
+
+namespace {
+
+#if DEKAF2_SMOKETEST_HAS_TLS_ALPN
+
+//-----------------------------------------------------------------------------
+// wait until the local server presents a CA issued cert, then check that the
+// cert has a key on P-384 and that the stored keys are EC keys on P-384
+void CheckIssuedOnP384(const AcmeEnv& Env, KStringViewZ sStorageDir)
+//-----------------------------------------------------------------------------
+{
+	PeerInfo Info;
+
+	for (int i = 0; !Info.IsIssued() && i < 60; ++i)
+	{
+		kSleep(chrono::seconds(1));
+		Info = GetPeerInfo(Env.iPort, Env.sDomain);
+	}
+
+	REQUIRE ( Info.IsIssued() == true );
+	CHECK   ( Info.iKeyBits   == 384  );
+
+	auto sCertKey    = kReadAll(kFormat("{}{}acme-privkey.pem", sStorageDir, kDirSep));
+	auto sAccountKey = kReadAll(kFormat("{}{}acme-account.pem", sStorageDir, kDirSep));
+
+	KECKey CertKey   { KStringView(sCertKey)    };
+	KECKey AccountKey{ KStringView(sAccountKey) };
+
+	CHECK ( CertKey.empty()       == false );
+	CHECK ( CertKey.GetCurve()    == KECKey::Curve::P384 );
+	CHECK ( AccountKey.empty()    == false );
+	CHECK ( AccountKey.GetCurve() == KECKey::Curve::P384 );
+
+} // CheckIssuedOnP384
+
+#endif
+
+} // end of anonymous namespace
+
+TEST_CASE("KTCPServer_SetACMEManager")
+{
+#if !DEKAF2_SMOKETEST_HAS_TLS_ALPN
+
+	WARN("tls-alpn-01 needs at least OpenSSL 1.1.1 on the server side - skipping");
+
+#else
+
+	AcmeEnv Env;
+
+	if (!Env.HaveServer())
+	{
+		WARN("no ACME server at " << Env.sDirectory << " - skipping (start Pebble, see comment in this file)");
+		return;
+	}
+
+	KTempDir Tmp;
+
+	// a manager with options that SetACME() does not have: EC keys on P-384
+	KAcmeManager::Options Options;
+	Options.Domains            = { Env.sDomain };
+	Options.sStorageDir        = Tmp.Name();
+	Options.Acme.sDirectoryURL = Env.sDirectory;
+	Options.Acme.bVerifyTLS    = Env.bVerify;
+	Options.Acme.Keys          = KAcmeClient::KeyType::EC;
+	Options.Acme.Curve         = KECKey::Curve::P384;
+
+	KTCPServer Server(Env.iPort, true, 10, false);
+	REQUIRE ( Server.SetACMEManager(std::make_unique<KAcmeManager>(std::move(Options))) == true );
+	REQUIRE ( Server.Start(chrono::seconds(15), false) == true );
+
+	CheckIssuedOnP384(Env, Tmp.Name());
 
 	Server.Stop();
 

@@ -322,6 +322,14 @@ public:
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
+	/// As SetACME(), but with an ACME manager that the caller has preconfigured - for
+	/// the options that SetACME() does not have, e.g. the type of the account and
+	/// certificate keys. The server starts and stops the manager.
+	/// @param Manager the configured manager, not started
+	bool SetACMEManager(std::unique_ptr<KAcmeManager> Manager);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
 	/// Set stream options to apply to accepted connections, e.g. keepalive and drop
 	/// timeout from SetDeadPeerDetection() - options left at their defaults apply nothing
 	/// @param Options the stream options

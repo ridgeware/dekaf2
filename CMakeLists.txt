@@ -964,8 +964,8 @@ if (DEKAF2_WITH_WEBVIEW)
 
 	if (IS_MACOS)
 		# WebKit for the view, AppKit for menus and dialogs, UserNotifications for
-		# notifications, Security for the keychain
-		set(WEBVIEW_LIBRARIES "-framework WebKit" "-framework AppKit" "-framework UserNotifications" "-framework Security")
+		# notifications
+		set(WEBVIEW_LIBRARIES "-framework WebKit" "-framework AppKit" "-framework UserNotifications")
 		set(WEBVIEW_VERSION   "WebKit")
 		set(WEBVIEW_FOUND     ON)
 	elseif (IS_WINDOWS)
@@ -990,10 +990,10 @@ if (DEKAF2_WITH_WEBVIEW)
 				set(WEBVIEW_MISSING "WebView2.h not found - install the vcpkg port webview2, or set WEBVIEW2_SDK_DIR to an unpacked Microsoft.Web.WebView2 NuGet package")
 			endif()
 		endif()
-		# advapi32 for the credential store, comctl32 for the window subclass, uuid for the
+		# comctl32 for the window subclass, uuid for the
 		# COM class ids of the file dialogs (CLSID_FileOpenDialog etc. - the SDK defines these
 		# GUIDs only in uuid.lib; nothing to do with generating UUIDs)
-		list(APPEND WEBVIEW_LIBRARIES ole32 shell32 shlwapi user32 version advapi32 comctl32 uuid)
+		list(APPEND WEBVIEW_LIBRARIES ole32 shell32 shlwapi user32 version comctl32 uuid)
 	else()
 		# WebKitGTK and GTK through pkg-config, newest API first - the header selects
 		# its code path from GTK_MAJOR_VERSION. The libraries go in as absolute paths
@@ -1968,6 +1968,7 @@ set(PUBLIC_HEADERS
 	source/system/filesystem/kfilewatch.h
 	source/system/os/kgetruntimestack.h
 	source/system/os/kheapmon.h
+	source/system/os/ksecretstore.h
 	source/system/os/kservice.h
 	source/system/os/ksignals.h
 	source/system/os/ksystem.h
@@ -2278,6 +2279,7 @@ set (SOURCES
 	source/system/filesystem/bits/kfilewatch_windows.cpp
 	source/system/os/kgetruntimestack.cpp
 	source/system/os/kheapmon.cpp
+	source/system/os/ksecretstore.cpp
 	source/system/os/kservice.cpp
 	source/system/os/ksignals.cpp
 	source/system/os/ksystem.cpp
@@ -2556,14 +2558,16 @@ endif()
 
 if (IS_MACOS)
 	# we need the core foundation framework for the locale retrieval on MacOS,
-	# and the core services for the file system events of KFileWatch
-	set (MACOS_FRAMEWORKS "-framework Foundation" "-framework CoreServices")
+	# the core services for the file system events of KFileWatch, and Security
+	# for the keychain of KSecretStore
+	set (MACOS_FRAMEWORKS "-framework Foundation" "-framework CoreServices" "-framework Security")
 endif()
 
 if (IS_WINDOWS)
 	# we need the dbghelp library for the data segment detection on Windows,
 	# iphlpapi for network interface code, advapi32 for the Service Control
-	# Manager APIs used by KService and the logon of KPTY, userenv for the
+	# Manager APIs used by KService, the logon of KPTY and the Credential
+	# Manager of KSecretStore, userenv for the
 	# profile and environment of the user that KPTY logs on, and psapi for the
 	# performance information of KSystemStats
 	set (WINDOWS_LIBRARIES "dbghelp" "iphlpapi" "advapi32" "userenv" "psapi")

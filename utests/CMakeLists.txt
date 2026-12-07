@@ -157,6 +157,7 @@ set (USOURCES
 	kserversentevent_tests.cpp
 	kserversenteventserver_tests.cpp
 	ksharedmemory_tests.cpp
+	ksecretstore_tests.cpp
 	ksession_tests.cpp
 	ksessioncachingstore_tests.cpp
 	ksharedptr_tests.cpp
@@ -225,6 +226,7 @@ set (USOURCES
 	kxml_tests.cpp
 	kxterm_tests.cpp
 	kzip_tests.cpp
+	embedded_files_tests.cpp
 	features_tests.cpp
 	network_tests.cpp
 	simd_tests.cpp

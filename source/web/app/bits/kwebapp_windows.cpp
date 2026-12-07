@@ -60,7 +60,6 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
-#include <wincred.h>
 #include <WebView2.h>
 #include <atomic>
 #include <cwchar>
@@ -1629,73 +1628,7 @@ HICON ApplicationIcon(bool bSmall)
 
 } // ApplicationIcon
 
-//-----------------------------------------------------------------------------
-std::wstring TargetName(KStringView sService, KStringView sKey)
-//-----------------------------------------------------------------------------
-{
-	return kutf::Convert<std::wstring>(kFormat("{}/{}", sService, sKey));
-}
-
 } // end of anonymous namespace
-
-//-----------------------------------------------------------------------------
-bool SaveSecret(KStringView sService, KStringView sKey, KStringView sValue)
-//-----------------------------------------------------------------------------
-{
-	auto sTarget = TargetName(sService, sKey);
-	auto sUser   = kutf::Convert<std::wstring>(sKey);
-
-	CREDENTIALW Credential {};
-	Credential.Type               = CRED_TYPE_GENERIC;
-	Credential.TargetName         = sTarget.data();
-	Credential.UserName           = sUser.data();
-	Credential.CredentialBlobSize = static_cast<DWORD>(sValue.size());
-	Credential.CredentialBlob     = reinterpret_cast<LPBYTE>(const_cast<char*>(sValue.data()));
-	Credential.Persist            = CRED_PERSIST_LOCAL_MACHINE;
-
-	if (!::CredWriteW(&Credential, 0))
-	{
-		kDebug(1, "cannot store secret '{}' for {}: error {}", sKey, sService, ::GetLastError());
-		return false;
-	}
-
-	return true;
-
-} // SaveSecret
-
-//-----------------------------------------------------------------------------
-bool LoadSecret(KStringView sService, KStringView sKey, KString& sValue)
-//-----------------------------------------------------------------------------
-{
-	auto sTarget = TargetName(sService, sKey);
-
-	PCREDENTIALW pCredential = nullptr;
-
-	if (!::CredReadW(sTarget.data(), CRED_TYPE_GENERIC, 0, &pCredential))
-	{
-		return false;
-	}
-
-	sValue.assign(reinterpret_cast<const char*>(pCredential->CredentialBlob), pCredential->CredentialBlobSize);
-	::CredFree(pCredential);
-	return true;
-
-} // LoadSecret
-
-//-----------------------------------------------------------------------------
-bool DeleteSecret(KStringView sService, KStringView sKey)
-//-----------------------------------------------------------------------------
-{
-	auto sTarget = TargetName(sService, sKey);
-
-	if (!::CredDeleteW(sTarget.data(), CRED_TYPE_GENERIC, 0))
-	{
-		return ::GetLastError() == ERROR_NOT_FOUND;
-	}
-
-	return true;
-
-} // DeleteSecret
 
 #ifdef __ICoreWebView2Profile2_INTERFACE_DEFINED__
 

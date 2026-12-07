@@ -61,6 +61,7 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/init/dekaf2.h>
 #include <dekaf2/core/logging/klog.h>
+#include <dekaf2/system/os/ksecretstore.h>
 #include <dekaf2/system/os/ksignals.h>
 
 // GCC 14 reports an out-of-bounds memcpy inside std::string's operator+ when it
@@ -1512,13 +1513,15 @@ bool KWebApp::IsWindowVisible() const
 bool KWebApp::SaveSecret(KStringView sKey, KStringView sValue)
 //-----------------------------------------------------------------------------
 {
-	if (sKey.empty())
+	KSecretStore Store(AppName());
+
+	if (!Store.Save(sKey, sValue))
 	{
-		kDebug(1, "a secret needs a key");
+		kDebug(1, "cannot store secret '{}' for {}: {}", sKey, AppName(), Store.GetLastError());
 		return false;
 	}
 
-	return kwebapp::SaveSecret(AppName(), sKey, sValue);
+	return true;
 
 } // SaveSecret
 
@@ -1526,7 +1529,19 @@ bool KWebApp::SaveSecret(KStringView sKey, KStringView sValue)
 bool KWebApp::LoadSecret(KStringView sKey, KString& sValue)
 //-----------------------------------------------------------------------------
 {
-	return !sKey.empty() && kwebapp::LoadSecret(AppName(), sKey, sValue);
+	KSecretStore Store(AppName());
+
+	if (!Store.Load(sKey, sValue))
+	{
+		if (Store.GetLastErrorCode() != KSecretStore::NotFound)
+		{
+			kDebug(1, "cannot load secret '{}' for {}: {}", sKey, AppName(), Store.GetLastError());
+		}
+
+		return false;
+	}
+
+	return true;
 
 } // LoadSecret
 
@@ -1544,7 +1559,15 @@ KString KWebApp::LoadSecret(KStringView sKey)
 bool KWebApp::DeleteSecret(KStringView sKey)
 //-----------------------------------------------------------------------------
 {
-	return !sKey.empty() && kwebapp::DeleteSecret(AppName(), sKey);
+	KSecretStore Store(AppName());
+
+	if (!Store.Delete(sKey))
+	{
+		kDebug(1, "cannot delete secret '{}' for {}: {}", sKey, AppName(), Store.GetLastError());
+		return false;
+	}
+
+	return true;
 
 } // DeleteSecret
 

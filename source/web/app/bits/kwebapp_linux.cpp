@@ -47,8 +47,8 @@
 // The GTK platforms, with WebKitGTK: GTK 4 with the webkitgtk-6.0 API, or
 // GTK 3 with the webkit2gtk-4.1 (or -4.0) API. The header the build found
 // decides, through GTK_MAJOR_VERSION, like in webview/webview itself. What the
-// desktop offers no API for (the browser, notifications, the secret service)
-// goes through the standard command line tools.
+// desktop offers no API for (the browser, notifications) goes through the
+// standard command line tools.
 
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
@@ -1411,45 +1411,6 @@ void WatchApplication(void* /*pWindow*/, std::function<void()> /*OnActivate*/)
 	// through Show() only
 
 } // WatchApplication
-
-//-----------------------------------------------------------------------------
-bool SaveSecret(KStringView sService, KStringView sKey, KStringView sValue)
-//-----------------------------------------------------------------------------
-{
-	// the secret service through its command line tool, the value on stdin
-	auto sCommand = kFormat("printf %s {} | secret-tool store --label={} app {} key {}",
-	                        kEscapeForCommands(sValue), kEscapeForCommands(sService),
-	                        kEscapeForCommands(sService), kEscapeForCommands(sKey));
-	return kSystem(sCommand) == 0;
-
-} // SaveSecret
-
-//-----------------------------------------------------------------------------
-bool LoadSecret(KStringView sService, KStringView sKey, KString& sValue)
-//-----------------------------------------------------------------------------
-{
-	auto sCommand = kFormat("secret-tool lookup app {} key {}", kEscapeForCommands(sService), kEscapeForCommands(sKey));
-
-	KString sOutput;
-
-	if (kSystem(sCommand, sOutput) != 0)
-	{
-		return false;
-	}
-
-	sValue = std::move(sOutput);
-	return true;
-
-} // LoadSecret
-
-//-----------------------------------------------------------------------------
-bool DeleteSecret(KStringView sService, KStringView sKey)
-//-----------------------------------------------------------------------------
-{
-	auto sCommand = kFormat("secret-tool clear app {} key {}", kEscapeForCommands(sService), kEscapeForCommands(sKey));
-	return kSystem(sCommand) == 0;
-
-} // DeleteSecret
 
 namespace {
 

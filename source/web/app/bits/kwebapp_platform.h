@@ -183,11 +183,6 @@ bool IsWindowVisible(void* pWindow);
 /// report when the application is activated: a click on its icon, a switch to
 /// it, a second start bringing it to the front. Pass nullptr to stop the reports
 void WatchApplication(void* pWindow, std::function<void()> OnActivate);
-/// store, load and delete a secret in the system's credential store, under the
-/// application's service name. Load reports false when there is none
-bool SaveSecret  (KStringView sService, KStringView sKey, KStringView sValue);
-bool LoadSecret  (KStringView sService, KStringView sKey, KString& sValue);
-bool DeleteSecret(KStringView sService, KStringView sKey);
 /// drop the webview's caches: scripts, styles, fetch responses and service
 /// worker registrations - not local storage and databases, they hold user
 /// data. Done is called when the caches are gone, on the UI thread

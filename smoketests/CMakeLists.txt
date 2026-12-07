@@ -36,6 +36,7 @@ set (USOURCES
 	khttpclient_smoketests.cpp
 	khttpclient_headerlimits_smoketests.cpp
 	kinshell_smoketests.cpp
+	kjsonschema_smoketests.cpp
 	ksmtp_smoketests.cpp
 	ktlsstream_smoketests.cpp
 	ksql_smoketests.cpp

@@ -71,9 +71,22 @@ class DEKAF2_PUBLIC KRegex
 public:
 //----------
 
+	/// the syntax of a regular expression
+	enum class Syntax
+	{
+		RE2,        ///< the syntax of the RE2 library
+		ECMAScript  ///< the syntax of ECMA-262, as in JavaScript, JSON Schema and the HTML pattern attribute.
+		            ///< The expression is translated into the syntax of RE2, and Pattern() returns
+		            ///< the translation. RE2 has no lookahead, no lookbehind, no back references and
+		            ///< of the unicode properties only the general categories and the scripts by
+		            ///< their long names - an expression with one of the others does not compile.
+	};
+
 	//-----------------------------------------------------------------------------
 	/// converting constructor, takes string literals and strings
-	KRegex(KStringView expression);
+	/// @param expression the regular expression
+	/// @param syntax the syntax of the expression, defaults to RE2
+	KRegex(KStringView expression, Syntax syntax = Syntax::RE2);
 	//-----------------------------------------------------------------------------
 
 	KRegex(const KRegex&) = delete;

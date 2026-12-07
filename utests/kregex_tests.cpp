@@ -419,3 +419,212 @@ TEST_CASE("KRegex repetition")
 		CHECK ( KRegex::Matches("a"  , "(?:^$){0,1000}a")    == true  );
 	}
 }
+
+TEST_CASE("KRegex ECMAScript")
+{
+	auto Compiles = [](KStringView sExpression)
+	{
+		return KRegex(sExpression, KRegex::Syntax::ECMAScript).Good();
+	};
+
+	auto Matches = [](KStringView sExpression, KStringView sSubject)
+	{
+		KRegex Regex(sExpression, KRegex::Syntax::ECMAScript);
+		return Regex.Good() && Regex.Matches(sSubject);
+	};
+
+	static constexpr KStringView sNBSP           = "\xc2\xa0";     // U+00A0
+	static constexpr KStringView sLineSeparator  = "\xe2\x80\xa8"; // U+2028
+	static constexpr KStringView sParaSeparator  = "\xe2\x80\xa9"; // U+2029
+	static constexpr KStringView sIdeographicSp  = "\xe3\x80\x80"; // U+3000
+	static constexpr KStringView sBOM            = "\xef\xbb\xbf"; // U+FEFF
+	static constexpr KStringView sZeroWidthSpace = "\xe2\x80\x8b"; // U+200B, not white space
+	static constexpr KStringView sPrivateUse     = "\xee\x80\x80"; // U+E000
+	static constexpr KStringView sArabicThree    = "\xd9\xa3";     // U+0663
+	static constexpr KStringView sDragon         = "\xf0\x9f\x90\xb2"; // U+1F432
+
+	SECTION("white space")
+	{
+		CHECK ( Matches(R"(^\s$)", " "             ) == true  );
+		CHECK ( Matches(R"(^\s$)", "\t"            ) == true  );
+		CHECK ( Matches(R"(^\s$)", "\n"            ) == true  );
+		CHECK ( Matches(R"(^\s$)", "\x0b"          ) == true  );
+		CHECK ( Matches(R"(^\s$)", sNBSP           ) == true  );
+		CHECK ( Matches(R"(^\s$)", sLineSeparator  ) == true  );
+		CHECK ( Matches(R"(^\s$)", sIdeographicSp  ) == true  );
+		CHECK ( Matches(R"(^\s$)", sBOM            ) == true  );
+		CHECK ( Matches(R"(^\s$)", sZeroWidthSpace ) == false );
+		CHECK ( Matches(R"(^\s$)", "a"             ) == false );
+
+		CHECK ( Matches(R"(^\S$)", "a"             ) == true  );
+		CHECK ( Matches(R"(^\S$)", "é"             ) == true  );
+		CHECK ( Matches(R"(^\S$)", sZeroWidthSpace ) == true  );
+		CHECK ( Matches(R"(^\S$)", sPrivateUse     ) == true  );
+		CHECK ( Matches(R"(^\S$)", sDragon         ) == true  );
+		CHECK ( Matches(R"(^\S$)", sNBSP           ) == false );
+		CHECK ( Matches(R"(^\S$)", "\x0b"          ) == false );
+		CHECK ( Matches(R"(^\S$)", " "             ) == false );
+
+		// inside of a character class
+		CHECK ( Matches(R"(^[\sx]$)" , sNBSP       ) == true  );
+		CHECK ( Matches(R"(^[\sx]$)" , "x"         ) == true  );
+		CHECK ( Matches(R"(^[\sx]$)" , "a"         ) == false );
+		CHECK ( Matches(R"(^[^\s]$)" , sNBSP       ) == false );
+		CHECK ( Matches(R"(^[^\s]$)" , "a"         ) == true  );
+		CHECK ( Matches(R"(^[\S ]$)" , "a"         ) == true  );
+		CHECK ( Matches(R"(^[\S ]$)" , sDragon     ) == true  );
+		CHECK ( Matches(R"(^[\S ]$)" , " "         ) == true  );
+		CHECK ( Matches(R"(^[\S ]$)" , sNBSP       ) == false );
+		CHECK ( Matches(R"(^[^\S]$)" , sNBSP       ) == true  );
+		CHECK ( Matches(R"(^[^\S]$)" , "a"         ) == false );
+
+		// the default syntax keeps the white space of RE2
+		CHECK ( KRegex(R"(^\s$)").Matches(sNBSP) == false );
+	}
+
+	SECTION("dot")
+	{
+		CHECK ( Matches("^.$", "a"            ) == true  );
+		CHECK ( Matches("^.$", "é"            ) == true  );
+		CHECK ( Matches("^.$", sDragon        ) == true  );
+		CHECK ( Matches("^.$", "\n"           ) == false );
+		CHECK ( Matches("^.$", "\r"           ) == false );
+		CHECK ( Matches("^.$", sLineSeparator ) == false );
+		CHECK ( Matches("^.$", sParaSeparator ) == false );
+
+		// an escaped dot and a dot in a class are a dot
+		CHECK ( Matches(R"(^a\.b$)", "a.b" ) == true  );
+		CHECK ( Matches(R"(^a\.b$)", "axb" ) == false );
+		CHECK ( Matches("^[.]$"    , "."   ) == true  );
+		CHECK ( Matches("^[.]$"    , "a"   ) == false );
+	}
+
+	SECTION("unicode and control escapes")
+	{
+		CHECK ( Matches("^\\u00e9$"            , "é"     ) == true  );
+		CHECK ( Matches("^\\u00E9$"            , "é"     ) == true  );
+		CHECK ( Matches("^\\u00e9$"            , "e"     ) == false );
+		CHECK ( Matches("^\\ud83d\\udc32$"     , sDragon ) == true  );
+		CHECK ( Matches("^\\ud83d\\udc32+$"    , "\xf0\x9f\x90\xb2\xf0\x9f\x90\xb2" ) == true );
+		CHECK ( Matches("^\\u{1F432}$"         , sDragon ) == true  );
+		CHECK ( Matches("^\\u{41}$"            , "A"     ) == true  );
+		CHECK ( Matches("^[\\u0041-\\u005a]+$" , "ABC"   ) == true  );
+		CHECK ( Matches("^[\\u0041-\\u005a]+$" , "abc"   ) == false );
+		// an escaped backslash does not start an escape
+		CHECK ( Matches("^\\\\u0041$"          , "A"        ) == false );
+		CHECK ( Matches("^\\\\u0041$"          , "\\u0041" ) == true  );
+
+		CHECK ( Matches(R"(^\cJ$)"  , "\n"   ) == true  );
+		CHECK ( Matches(R"(^\cj$)"  , "\n"   ) == true  );
+		CHECK ( Matches(R"(^[\cA]$)", "\x01" ) == true  );
+		CHECK ( Matches(R"(^\cJ$)"  , "J"    ) == false );
+
+		// the default syntax does not have these escapes
+		CHECK ( KRegex("^\\u0041$").Good() == false );
+	}
+
+	SECTION("unicode properties")
+	{
+		CHECK ( Matches(R"(^\p{Letter}+$)"                        , "aé"         ) == true  );
+		CHECK ( Matches(R"(^\p{Letter}+$)"                        , "a1"         ) == false );
+		CHECK ( Matches(R"(^\p{Lowercase_Letter}$)"               , "é"          ) == true  );
+		CHECK ( Matches(R"(^\p{Lowercase_Letter}$)"               , "É"          ) == false );
+		CHECK ( Matches(R"(^\p{digit}+$)"                         , sArabicThree ) == true  );
+		CHECK ( Matches(R"(^\p{digit}+$)"                         , "a"          ) == false );
+		CHECK ( Matches(R"(^\p{gc=Lu}$)"                          , "É"          ) == true  );
+		CHECK ( Matches(R"(^\p{General_Category=Decimal_Number}$)", "7"          ) == true  );
+		CHECK ( Matches(R"(^\p{Script=Greek}$)"                   , "α"          ) == true  );
+		CHECK ( Matches(R"(^\p{Script=Greek}$)"                   , "a"          ) == false );
+		CHECK ( Matches(R"(^\p{sc=Greek}$)"                       , "α"          ) == true  );
+		CHECK ( Matches(R"(^\P{Letter}$)"                         , "1"          ) == true  );
+		CHECK ( Matches(R"(^\P{Letter}$)"                         , "a"          ) == false );
+		CHECK ( Matches(R"(^[\p{Letter}\d]+$)"                    , "a1é"        ) == true  );
+		CHECK ( Matches(R"(^[\p{Letter}\d]+$)"                    , "a-1"        ) == false );
+		// the short names are those of RE2
+		CHECK ( Matches(R"(^\p{L}$)"                              , "é"          ) == true  );
+		CHECK ( Matches(R"(^\p{Lu}$)"                             , "é"          ) == false );
+	}
+
+	SECTION("character classes")
+	{
+		// the negated empty class matches any character, the empty class none
+		CHECK ( Matches("^[^]$" , "a"     ) == true  );
+		CHECK ( Matches("^[^]$" , "\n"    ) == true  );
+		CHECK ( Matches("^[^]$" , ""      ) == false );
+		CHECK ( Compiles("x[]"            ) == true  );
+		CHECK ( Matches("x[]"   , "x"     ) == false );
+		CHECK ( Matches("x[]|y" , "y"     ) == true  );
+		// so a ] directly after the opening bracket ends the class
+		CHECK ( Matches("^[^]abc]$", "xabc]" ) == true  );
+		CHECK ( Matches("^[^]abc]$", "x"     ) == false );
+
+		// a [ inside of a class is a [, there are no POSIX classes
+		CHECK ( Matches("^[[]$"        , "["  ) == true  );
+		CHECK ( Matches("^[[:alpha:]]$", "a]" ) == true  );
+		CHECK ( Matches("^[[:alpha:]]$", "a"  ) == false );
+		CHECK ( Matches("^[[:alpha:]]$", "b]" ) == false );
+
+		CHECK ( Matches(R"(^[\b]$)"  , "\x08" ) == true  );
+		CHECK ( Matches(R"(^[a\]b]$)", "]"    ) == true  );
+		CHECK ( Matches(R"(^[a\]b]$)", "c"    ) == false );
+	}
+
+	SECTION("named groups")
+	{
+		KRegex Regex(R"((?<year>\d{4})-(?<month>\d{2}))", KRegex::Syntax::ECMAScript);
+		CHECK ( Regex.Good() );
+		auto Groups = Regex.MatchGroups("on 2026-12-07");
+		REQUIRE ( Groups.size() == 3 );
+		CHECK ( Groups[0] == "2026-12" );
+		CHECK ( Groups[1] == "2026"    );
+		CHECK ( Groups[2] == "12"      );
+	}
+
+	SECTION("what both syntaxes share")
+	{
+		CHECK ( Matches(R"(^\d$)"     , "7"          ) == true  );
+		CHECK ( Matches(R"(^\d$)"     , sArabicThree ) == false );
+		CHECK ( Matches(R"(^\w$)"     , "a"          ) == true  );
+		CHECK ( Matches(R"(^\w$)"     , "é"          ) == false );
+		CHECK ( Matches("^abc$"       , "abc"        ) == true  );
+		CHECK ( Matches("^abc$"       , "abc\n"      ) == false );
+		CHECK ( Matches("a+"          , "xxaayy"     ) == true  );
+		CHECK ( Matches(R"(\bfoo\b)"  , "a foo b"    ) == true  );
+		CHECK ( Matches(R"(\bfoo\b)"  , "afoob"      ) == false );
+		CHECK ( Matches("^(?:ab|c)+?$", "abc"        ) == true  );
+		CHECK ( Matches(R"(^\/\$\.$)" , "/$."        ) == true  );
+		CHECK ( Matches("^é+$"        , "éé"         ) == true  );
+		CHECK ( Matches(""            , "anything"   ) == true  );
+	}
+
+	SECTION("what RE2 cannot express does not compile")
+	{
+		CHECK ( Compiles("(?=a)b"                        ) == false );
+		CHECK ( Compiles("(?!a)b"                        ) == false );
+		CHECK ( Compiles("(?<=a)b"                       ) == false );
+		CHECK ( Compiles("(?<!a)b"                       ) == false );
+		CHECK ( Compiles(R"((a)\1)"                      ) == false );
+		CHECK ( Compiles(R"((?<n>a)\k<n>)"               ) == false );
+		CHECK ( Compiles(R"(\p{Alphabetic})"             ) == false );
+		CHECK ( Compiles(R"(\p{Script_Extensions=Greek})") == false );
+		CHECK ( Compiles(R"(\p{sc=Grek})"                ) == false );
+		CHECK ( Compiles("a{1,1001}"                     ) == false );
+	}
+
+	SECTION("cache")
+	{
+		KRegex Regex("^\\u0041+$", KRegex::Syntax::ECMAScript);
+		// a second regex with the same expression shares the compiled regex
+		CHECK ( &KRegex("^\\u0041+$", KRegex::Syntax::ECMAScript).Pattern() == &Regex.Pattern() );
+		// the same expression is another regex in the other syntax
+		CHECK ( KRegex("^.$"                            ).Matches("\r") == true  );
+		CHECK ( KRegex("^.$", KRegex::Syntax::ECMAScript).Matches("\r") == false );
+		CHECK ( KRegex("^.$"                            ).Matches("\r") == true  );
+	}
+
+	SECTION("Pattern() returns the translation")
+	{
+		CHECK ( KRegex("^\\u0041$", KRegex::Syntax::ECMAScript).Pattern() == "^\\x{41}$" );
+		CHECK ( KRegex("^\\u0041$", KRegex::Syntax::RE2       ).Pattern() == "^\\u0041$" );
+	}
+}

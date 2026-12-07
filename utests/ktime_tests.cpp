@@ -528,6 +528,27 @@ TEST_CASE("KTime") {
 		CHECK_FALSE ( kParseTimestamp("2021-02-29 12:00:00").ok() );
 	}
 
+	SECTION("kParseTimestamp leap second")
+	{
+		// second 60 is the first second of the next minute, in all result types
+		auto tTime = kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "1998-12-31T23:59:60Z");
+		CHECK ( tTime.ok() );
+		CHECK ( kFormTimestamp(KUnixTime(tTime)) == "1999-01-01 00:00:00" );
+		CHECK ( kFormTimestamp(KUTCTime (tTime)) == "1999-01-01 00:00:00" );
+
+		tTime = kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "1998-12-31T12:30:60Z");
+		CHECK ( tTime.ok() );
+		CHECK ( kFormTimestamp(KUnixTime(tTime)) == "1998-12-31 12:31:00" );
+		CHECK ( kFormTimestamp(KUTCTime (tTime)) == "1998-12-31 12:31:00" );
+
+		tTime = kParseTimestamp("YYYY-MM-DDThh:mm:ssZZZ:ZZ", "1998-12-31T15:59:60-08:00");
+		CHECK ( tTime.ok() );
+		CHECK ( kFormTimestamp(KUnixTime(tTime)) == "1999-01-01 00:00:00" );
+		CHECK ( kFormTimestamp(KUTCTime (tTime)) == "1999-01-01 00:00:00" );
+
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "1998-12-31T23:59:61Z").ok() );
+	}
+
 	SECTION("kParseTimestamp 2")
 	{
 		static constexpr std::array<std::pair<KStringView, KStringView>, 149> Timestamps

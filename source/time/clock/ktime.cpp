@@ -206,7 +206,9 @@ KUTCTime detail::KParsedTimestampBase::to_utc() const
 		return KUTCTime{to_unix()};
 	}
 
-	if (m_tm.utc_offset_minutes == 0)
+	// a leap second (second 60) is the first second of the next minute, as in to_unix() -
+	// a KTimeOfDay built from the single values would drop it
+	if (m_tm.utc_offset_minutes == 0 && m_tm.second < 60)
 	{
 		return KUTCTime{
 			KDate{chrono::year(m_tm.year), chrono::month(m_tm.month), chrono::day(m_tm.day)},

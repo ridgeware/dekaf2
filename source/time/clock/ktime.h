@@ -1543,7 +1543,7 @@ DEKAF2_NODISCARD DEKAF2_PUBLIC
 /// aa = am/pm, case insensitive
 /// SSS = subseconds, up to 9 digits (for nanosecond resolution)
 /// zzz = time zone like "EST"
-/// ZZZZZ = time zone like "-0630",
+/// ZZZZZ = time zone like "-0630", ZZZ:ZZ = time zone like "-06:30", Z = the UTC marker Z or z at the end of the timestamp
 /// NNN = abbreviated month name like "Jan", both in English and the user's locale
 /// ? = any character matches
 /// example: "???, DD NNN YYYY hh:mm:ss zzz" for a web time stamp

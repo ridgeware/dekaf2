@@ -940,8 +940,8 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 					case 1:
 						if (iTs == eTs)
 						{
-							// Z may be used as a single UTC marker at the end of a timestamp
-							if (ch != 'Z') return Invalid;
+							// Z or z may be used as a single UTC marker at the end of a timestamp
+							if (ch != 'Z' && ch != 'z') return Invalid;
 							break;
 						}
 						switch (ch)

@@ -549,6 +549,22 @@ TEST_CASE("KTime") {
 		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "1998-12-31T23:59:61Z").ok() );
 	}
 
+	SECTION("kParseTimestamp UTC marker")
+	{
+		// a single Z in the format takes the UTC marker at the end of a timestamp, in upper and lower case
+		auto tTime = kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42Z");
+		CHECK ( tTime.ok() );
+		CHECK ( kFormTimestamp(tTime) == "2024-03-08 17:10:42" );
+
+		tTime = kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42z");
+		CHECK ( tTime.ok() );
+		CHECK ( kFormTimestamp(tTime) == "2024-03-08 17:10:42" );
+
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42x").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42+").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42" ).ok() );
+	}
+
 	SECTION("kParseTimestamp 2")
 	{
 		static constexpr std::array<std::pair<KStringView, KStringView>, 149> Timestamps

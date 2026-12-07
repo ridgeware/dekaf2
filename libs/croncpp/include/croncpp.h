@@ -294,6 +294,10 @@ public:
       std::bitset<7>  days_of_week;
       std::bitset<31> days_of_month;
       std::bitset<12> months;
+      // true when both the day of month and the day of week field are
+      // restricted: then a day matches if either field matches, as with the
+      // cron of Linux. A day field that starts with * is not restricted.
+      bool            either_day { false };
       string_t        expr;
 
    public:
@@ -305,7 +309,8 @@ public:
 			 hours         == other.hours         &&
 			 days_of_week  == other.days_of_week  &&
 			 days_of_month == other.days_of_month &&
-			 months        == other.months;
+			 months        == other.months        &&
+			 either_day    == other.either_day;
       }
 
       bool operator!=(cronexpr const & other) const
@@ -699,14 +704,21 @@ private:
 									 std::size_t day_of_month,
 									 std::bitset<7> const & days_of_week,
 									 std::size_t day_of_week,
+									 bool either_day,
 									 std::bitset<7> const & marked_fields)
 	{
 		unsigned int count = 0;
 		unsigned int maximum = 366;
-		while (
-			   (!days_of_month.test(day_of_month - Traits::CRON_MIN_DAYS_OF_MONTH) ||
-				!days_of_week.test(day_of_week - Traits::CRON_MIN_DAYS_OF_WEEK))
-			   && count++ < maximum)
+
+		auto matches = [&]() -> bool
+		{
+			bool month_day = days_of_month.test(day_of_month - Traits::CRON_MIN_DAYS_OF_MONTH);
+			bool week_day  = days_of_week.test(day_of_week - Traits::CRON_MIN_DAYS_OF_WEEK);
+
+			return either_day ? (month_day || week_day) : (month_day && week_day);
+		};
+
+		while (!matches() && count++ < maximum)
 		{
 			add_to_field(date, cron_field::day_of_month, 1);
 
@@ -792,6 +804,7 @@ private:
 														  day_of_month,
 														  cex.days_of_week,
 														  day_of_week,
+														  cex.either_day,
 														  marked_fields);
 		if (day_of_month == updated_day_of_month)
 		{
@@ -857,6 +870,13 @@ public:
       set_cron_days_of_month(fields[3], cex.days_of_month);
 
       set_cron_month(fields[4], cex.months);
+
+      auto restricted = [](stringview_t field) -> bool
+      {
+         return field[0] != '*' && field[0] != '?';
+      };
+
+      cex.either_day = restricted(fields[3]) && restricted(fields[5]);
 
       cex.expr.assign(expr.data(), expr.size());
 

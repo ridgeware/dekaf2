@@ -436,6 +436,37 @@ TEST_CASE("KRON")
 		check_next("30 23 30 1/3 ?",    "2011-04-30 23:30:00", "2011-07-30 23:30:00");
 	}
 
+	SECTION("day of month and day of week", "[std]")
+	{
+		// 2026-12-07 is a Monday, 2026-12-13 a Sunday
+
+		// both day fields restricted: a day matches if either field matches
+		check_next("0 3 13 * 1",        "2026-12-07 00:00:00", "2026-12-07 03:00:00");
+		check_next("0 3 13 * 1",        "2026-12-07 03:00:00", "2026-12-13 03:00:00");
+		check_next("0 3 13 * 1",        "2026-12-13 03:00:00", "2026-12-14 03:00:00");
+		check_next("0 0 3 13 * MON",    "2026-12-07 03:00:00", "2026-12-13 03:00:00");
+		// the month restricts both: the first Monday of February comes before the 13th
+		check_next("0 3 13 2 1",        "2026-12-07 03:00:00", "2027-02-01 03:00:00");
+		check_next("0 3 13 2 1",        "2027-02-08 03:00:00", "2027-02-13 03:00:00");
+
+		// a day field that starts with * is not restricted: both fields have to match
+		check_next("0 3 */1 * 1",       "2026-12-07 03:00:00", "2026-12-14 03:00:00");
+		check_next("0 3 13 * */1",      "2026-12-07 00:00:00", "2026-12-13 03:00:00");
+		check_next("0 3 13 * */1",      "2026-12-13 03:00:00", "2027-01-13 03:00:00");
+		check_next("0 3 13 * ?",        "2026-12-13 03:00:00", "2027-01-13 03:00:00");
+		check_next("0 3 ? * 1",         "2026-12-07 03:00:00", "2026-12-14 03:00:00");
+		check_next("0 3 */2 * 1",       "2026-12-07 03:00:00", "2026-12-21 03:00:00");
+
+		// the same days in the fields, but a different set of days to run on
+		CRON_STD_EQUAL("0 3 */1 * 1", "0 3 * * 1");
+		CHECK ( CRON_EXPR("0 3 1-31 * 1") != CRON_EXPR("0 3 * * 1") );
+		check_next("0 3 1-31 * 1",      "2026-12-07 03:00:00", "2026-12-08 03:00:00");
+
+		auto Job = Kron::Job::Create("daytest", "0 3 13 * 1 true", false);
+		KUTCTime After("2026-12-07 03:00:00");
+		CHECK ( Job->Next(After).to_string() == "2026-12-13 03:00:00" );
+	}
+
 	SECTION("cronexpr", "[std]")
 	{
 		check_cron_conv("*/15 * 1-4 * * *");

@@ -103,6 +103,13 @@ public:
 
 		Job() = default;
 
+		/// construct a Job from a line of a crontab. As with the cron of Linux, a job with
+		/// both day fields restricted runs on a day that matches either day of month or
+		/// day of week. A day field that starts with * is not restricted.
+		/// @param sName the name of the job
+		/// @param sCronDef the cron expression, followed by the command
+		/// @param bHasSeconds true if the cron expression starts with a field for seconds
+		/// @param MaxExecutionTime the job is killed when it runs longer
 		Job(KString      sName,
 			KStringView  sCronDef,
 			bool         bHasSeconds = true,

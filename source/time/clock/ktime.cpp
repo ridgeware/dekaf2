@@ -988,11 +988,6 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 		return Invalid;
 	}
 
-	if (tm.day == 0)
-	{
-		return Invalid;
-	}
-
 	if (iNanosecDigits)
 	{
 		while (iNanosecDigits++ < 9)
@@ -1054,6 +1049,12 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 				tm.month = static_cast<int16_t>(it2 - Months.begin()) + 1;
 			}
 		}
+	}
+
+	// the day has to exist in this month of this year - a timestamp without a day fails here, too
+	if (!chrono::year_month_day(chrono::year(tm.year), chrono::month(tm.month), chrono::day(tm.day)).ok())
+	{
+		return Invalid;
 	}
 
 	auto TimezoneOffset = chrono::minutes((iTimezoneHours * 60 + iTimezoneMinutes) * iTimezoneIsNeg);

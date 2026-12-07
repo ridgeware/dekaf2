@@ -507,6 +507,27 @@ TEST_CASE("KTime") {
 		CHECK ( kFormTimestamp(tTime) == "2024-06-05 14:39:58" );
 	}
 
+	SECTION("kParseTimestamp day of month")
+	{
+		// the day has to exist in the month
+		CHECK       ( kParseTimestamp("YYYY-MM-DD", "2020-02-29").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DD", "2020-02-30").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DD", "2021-02-29").ok() );
+		CHECK       ( kParseTimestamp("YYYY-MM-DD", "2000-02-29").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DD", "2100-02-29").ok() );
+		CHECK       ( kParseTimestamp("YYYY-MM-DD", "2020-04-30").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DD", "2020-04-31").ok() );
+		CHECK       ( kParseTimestamp("YYYY-MM-DD", "2020-12-31").ok() );
+		CHECK_FALSE ( kParseTimestamp("DD NNN YYYY", "31 Jun 2020").ok() );
+		// day 0 does not exist, and neither does a date without a day
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DD", "2020-04-00").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM"   , "2020-04"   ).ok() );
+		CHECK_FALSE ( kParseTimestamp("hh:mm:ss"  , "12:30:00"  ).ok() );
+		// also with a detected format
+		CHECK       ( kParseTimestamp("2020-02-29 12:00:00").ok() );
+		CHECK_FALSE ( kParseTimestamp("2021-02-29 12:00:00").ok() );
+	}
+
 	SECTION("kParseTimestamp 2")
 	{
 		static constexpr std::array<std::pair<KStringView, KStringView>, 149> Timestamps

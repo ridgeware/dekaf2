@@ -65,6 +65,14 @@ public:
 		Text      = 1 << 2  ///< on Windows, the pipes translate between CRLF and LF, as with _popen()
 	};
 
+	/// where the stderr of the child goes
+	enum class Stderr
+	{
+		Inherit, ///< to the stderr of this process
+		Join,    ///< to the stdout of the child - with a read pipe into the same stream
+		Discard  ///< nowhere
+	};
+
 	//-----------------------------------------------------------------------------
 	/// Get error code, 0 indicates no errors (alias for GetExitCode)
 	int GetErrno()
@@ -90,12 +98,22 @@ public:
 		m_ProcessGroup = Group;
 	}
 
+	//-----------------------------------------------------------------------------
+	/// Set where the stderr of the child goes for the next Open(). Default is
+	/// Stderr::Inherit.
+	void SetStderr(Stderr Where)
+	//-----------------------------------------------------------------------------
+	{
+		m_Stderr = Where;
+	}
+
 //--------
 protected:
 //--------
 
 	OpenMode            m_Mode         { OpenMode::None };
 	KProcessGroup::Mode m_ProcessGroup { KProcessGroup::Auto };
+	Stderr              m_Stderr       { Stderr::Inherit };
 
 	// we use this nested arrangement to ensure we have all descriptors in one single array
 	int      m_readPdes[4] { -1, -1, -1, -1 };

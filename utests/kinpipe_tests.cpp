@@ -6,6 +6,7 @@
 
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/system/os/ksystem.h>
+#include <dekaf2/io/readwrite/kreader.h>
 
 #include <iostream>
 #include <ostream>
@@ -115,6 +116,58 @@ TEST_CASE("KInPipe")
 		// an empty vector cannot be executed
 		KInPipe pipe2;
 		CHECK ( pipe2.Open(std::vector<KString>{}) == false );
+	}
+
+	SECTION("KInPipe stderr of the child")
+	{
+		{
+			// into the stream of stdout
+			KInPipe pipe;
+			pipe.SetStderr(KInPipe::Stderr::Join);
+			REQUIRE ( pipe.Open(std::vector<KString>{ "/bin/sh", "-c", "echo out; echo err >&2" }) );
+			CHECK ( pipe.ReadRemaining() == "out\nerr\n" );
+			CHECK ( 0 == pipe.Close() );
+
+			// the setting stays for the next Open(), also for the one with a shell
+			REQUIRE ( pipe.Open("echo err >&2; echo out", "/bin/sh") );
+			CHECK ( pipe.ReadRemaining() == "err\nout\n" );
+			CHECK ( 0 == pipe.Close() );
+		}
+
+		{
+			// discarded: the stderr of the child is the null device
+			KInPipe pipe;
+			pipe.SetStderr(KInPipe::Stderr::Discard);
+			REQUIRE ( pipe.Open(std::vector<KString>{ "/bin/sh", "-c", "echo err >&2; test /dev/stderr -ef /dev/null && echo discarded" }) );
+			CHECK ( pipe.ReadRemaining() == "discarded\n" );
+			CHECK ( 0 == pipe.Close() );
+		}
+
+		{
+			// the default: the stderr of this process, which is a file while the child runs
+			KTempDir StderrDir;
+			auto sFile = kFormat("{}/stderr.txt", StderrDir.Name());
+			int iFile  = ::open(sFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			REQUIRE ( iFile >= 0 );
+
+			::fflush(stderr);
+			int iSaved = ::dup(STDERR_FILENO);
+			::dup2(iFile, STDERR_FILENO);
+
+			KInPipe pipe;
+			bool bOpened = pipe.Open(std::vector<KString>{ "/bin/sh", "-c", "echo err >&2; echo out" });
+			auto sOutput = pipe.ReadRemaining();
+			int  iExit   = pipe.Close();
+
+			::dup2(iSaved, STDERR_FILENO);
+			::close(iSaved);
+			::close(iFile);
+
+			CHECK ( bOpened );
+			CHECK ( sOutput == "out\n" );
+			CHECK ( iExit == 0 );
+			CHECK ( kReadAll(sFile).contains("err\n") );
+		}
 	}
 
 	SECTION("KInPipe fail_to_open")
@@ -253,6 +306,26 @@ TEST_CASE("KInPipe Windows")
 		REQUIRE ( pipe.is_open() );
 		CHECK ( pipe.ReadRemaining() == "[set for the child]\r\n" );
 		CHECK ( pipe.Close() == 0 );
+	}
+
+	SECTION("stderr of the child")
+	{
+		{
+			// into the stream of stdout
+			KInPipe pipe;
+			pipe.SetStderr(KInPipe::Stderr::Join);
+			REQUIRE ( pipe.Open("echo out& echo err>&2", "/bin/sh") );
+			CHECK ( pipe.ReadRemaining() == "out\r\nerr\r\n" );
+			CHECK ( pipe.Close() == 0 );
+		}
+
+		{
+			KInPipe pipe;
+			pipe.SetStderr(KInPipe::Stderr::Discard);
+			REQUIRE ( pipe.Open("echo err>&2& echo out", "/bin/sh") );
+			CHECK ( pipe.ReadRemaining() == "out\r\n" );
+			CHECK ( pipe.Close() == 0 );
+		}
 	}
 
 	SECTION("missing program")

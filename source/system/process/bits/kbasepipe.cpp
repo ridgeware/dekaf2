@@ -152,9 +152,36 @@ bool KBasePipe::OpenCommandLine(KStringView sCommandLine, OpenMode Mode, const s
 		return false;
 	}
 
+	// without a valid handle the child gets the stderr of this process
+	HANDLE hChildStdErr { nullptr };
+
+	switch (m_Stderr)
+	{
+		case Stderr::Inherit:
+			break;
+
+		case Stderr::Join:
+		{
+			// stdout is the read pipe, or the stdout of this process
+			HANDLE hStdOut = hChildStdOut ? hChildStdOut : ::GetStdHandle(STD_OUTPUT_HANDLE);
+
+			if (!::DuplicateHandle(::GetCurrentProcess(), hStdOut, ::GetCurrentProcess(), &hChildStdErr, 0, FALSE, DUPLICATE_SAME_ACCESS))
+			{
+				kDebug(1, "cannot duplicate the stdout handle: {}", KWindowsProcess::ErrorText(::GetLastError()));
+				hChildStdErr = nullptr;
+			}
+
+			break;
+		}
+
+		case Stderr::Discard:
+			hChildStdErr = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+			break;
+	}
+
 	// as on Unix, the pipes replace stdin and stdout of the child, and the other
 	// standard handles are those of this process - Start() closes the ends of the child
-	auto iError = m_Process.Start(sCommandLine, hChildStdIn, hChildStdOut, nullptr, Environment);
+	auto iError = m_Process.Start(sCommandLine, hChildStdIn, hChildStdOut, hChildStdErr, Environment);
 
 	if (iError)
 	{
@@ -541,6 +568,30 @@ bool KBasePipe::Open(std::vector<KString> Args, OpenMode Mode, const std::vector
 				{
 					::dup2(m_readPdes[1], ::fileno(stdout));
 					CloseAndResetFileDescriptor(m_readPdes[1]);
+				}
+			}
+
+			switch (m_Stderr)
+			{
+				case Stderr::Inherit:
+					break;
+
+				case Stderr::Join:
+					// stdout is the read pipe, or the stdout of the parent
+					::dup2(::fileno(stdout), ::fileno(stderr));
+					break;
+
+				case Stderr::Discard:
+				{
+					int iNull = ::open("/dev/null", O_WRONLY);
+
+					if (iNull >= 0 && iNull != ::fileno(stderr))
+					{
+						::dup2(iNull, ::fileno(stderr));
+						::close(iNull);
+					}
+
+					break;
 				}
 			}
 

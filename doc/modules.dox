@@ -271,7 +271,7 @@
 
 /// @defgroup crypto_pqc Post-Quantum
 /// @ingroup crypto
-/// @brief ML-KEM key encapsulation.
+/// @brief ML-KEM key encapsulation, and its hybrid with X25519.
 
 /// @defgroup crypto_random Random
 /// @ingroup crypto

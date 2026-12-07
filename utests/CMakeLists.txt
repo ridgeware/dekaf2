@@ -216,6 +216,7 @@ set (USOURCES
 	kopenidclient_tests.cpp
 	kopenidserver_tests.cpp
 	khkdf_tests.cpp
+	khybridkem_tests.cpp
 	kmlkem_tests.cpp
 	kwebdav_tests.cpp
 	kwebpush_tests.cpp

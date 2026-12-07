@@ -1866,6 +1866,7 @@ set(PUBLIC_HEADERS
 	source/crypto/ec/kx25519.h
 	source/crypto/ec/ked25519sign.h
 	source/crypto/kdf/khkdf.h
+	source/crypto/pqc/khybridkem.h
 	source/crypto/pqc/kmlkem.h
 	source/crypto/rsa/krsakey.h
 	source/crypto/random/krandom.h
@@ -2176,6 +2177,7 @@ set (SOURCES
 	source/crypto/ec/kx25519.cpp
 	source/crypto/ec/ked25519sign.cpp
 	source/crypto/kdf/khkdf.cpp
+	source/crypto/pqc/khybridkem.cpp
 	source/crypto/pqc/kmlkem.cpp
 	source/crypto/rsa/krsakey.cpp
 	source/crypto/random/krandom.cpp

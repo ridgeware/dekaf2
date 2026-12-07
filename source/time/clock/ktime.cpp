@@ -901,8 +901,16 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 
 			case 'S':
 				// subsecond digit (up to nanosecond resolution)
-				if (!AddDigit(ch, 999999999, tm.subseconds)) return Invalid;
-				++iNanosecDigits;
+				if (iNanosecDigits < 9)
+				{
+					if (!AddDigit(ch, 999999999, tm.subseconds)) return Invalid;
+					++iNanosecDigits;
+				}
+				else if (!KASCII::kIsDigit(ch))
+				{
+					// a digit beyond nanosecond resolution is dropped, but it has to be a digit
+					return Invalid;
+				}
 				break;
 
 			case 'D':

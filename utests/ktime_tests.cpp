@@ -565,6 +565,22 @@ TEST_CASE("KTime") {
 		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ssZ", "2024-03-08T17:10:42" ).ok() );
 	}
 
+	SECTION("kParseTimestamp subseconds")
+	{
+		// digits after the ninth are dropped
+		auto tNine    = kParseTimestamp("YYYY-MM-DDThh:mm:ss.SSSSSSSSSZ"      , "1985-04-12T00:59:59.123456789Z"      );
+		auto tFifteen = kParseTimestamp("YYYY-MM-DDThh:mm:ss.SSSSSSSSSSSSSSSZ", "1985-04-12T00:59:59.123456789123456Z");
+		CHECK ( tNine.ok()    );
+		CHECK ( tFifteen.ok() );
+		CHECK ( KUnixTime(tNine) == KUnixTime(tFifteen) );
+		CHECK ( kFormTimestamp(tFifteen) == "1985-04-12 00:59:59" );
+		CHECK ( KUnixTime(tFifteen) - KUnixTime(kParseTimestamp("1985-04-12 00:59:59")) >= chrono::microseconds(123456) );
+
+		// but they have to be digits
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ss.SSSSSSSSSSSSSSSZ", "1985-04-12T00:59:59.123456789x23456Z").ok() );
+		CHECK_FALSE ( kParseTimestamp("YYYY-MM-DDThh:mm:ss.SSSSSSSSSSSSSSSZ", "1985-04-12T00:59:59.12345678912345Z" ).ok() );
+	}
+
 	SECTION("kParseTimestamp 2")
 	{
 		static constexpr std::array<std::pair<KStringView, KStringView>, 149> Timestamps

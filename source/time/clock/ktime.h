@@ -1541,7 +1541,7 @@ DEKAF2_NODISCARD DEKAF2_PUBLIC
 /// Parse any timestamp that matches a format string built from h m s D M Y, and a S z Z N ?
 /// Y(ear) could be 2 or 4 digits,
 /// aa = am/pm, case insensitive
-/// SSS = subseconds, up to 9 digits (for nanosecond resolution)
+/// SSS = subseconds, any number of digits - digits after the ninth (nanoseconds) are dropped
 /// zzz = time zone like "EST"
 /// ZZZZZ = time zone like "-0630", ZZZ:ZZ = time zone like "-06:30", Z = the UTC marker Z or z at the end of the timestamp
 /// NNN = abbreviated month name like "Jan", both in English and the user's locale
@@ -1558,12 +1558,10 @@ inline    detail::KParsedTimestamp kParseTimestamp (KStringView sFormat, KString
 }
 
 #if DEKAF2_HAS_TIMEZONES
-/// Parse any timestamp that matches a format string built from h m s D M Y, and a S U z Z N ?
+/// Parse any timestamp that matches a format string built from h m s D M Y, and a S z Z N ?
 /// Y(ear) could be 2 or 4 digits,
 /// aa = am/pm, case insensitive
-/// SSS = milliseconds
-/// uuu = microseconds
-/// UUU = nanoseconds
+/// SSS = subseconds, any number of digits - digits after the ninth (nanoseconds) are dropped
 /// zzz = time zone like "EST"
 /// ZZZZZ = time zone like "-0630",
 /// NNN = abbreviated month name like "Jan", both in English and the user's locale

@@ -600,8 +600,9 @@ endif()
 # Add local cmake modules to the module path (used to find libraries which do not have find modules provided by cmake)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/")
 
-# dekaf2_embed_strings(): string catalogs as a generated header, for our samples
-# and tests here, and installed for consumers through the package config
+# dekaf2_embed_strings() and dekaf2_embed_files(): string catalogs and other files
+# as a generated header, for our samples and tests here, and installed for consumers
+# through the package config
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/dekaf2-embed-strings.cmake")
 
 # ============================== 3rd party libs ===============================

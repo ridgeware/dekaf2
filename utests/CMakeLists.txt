@@ -238,6 +238,10 @@ add_executable(dekaf2-utests EXCLUDE_FROM_ALL ${UHEADERS} ${USOURCES})
 # the string catalogs in strings/ as a generated header, for kstringcatalog_tests.cpp -
 # which also compares the embedded bytes with the files
 dekaf2_embed_strings(dekaf2-utests strings NAMESPACE utest_strings)
+# the same files through dekaf2_embed_files(), all of them and those of one pattern,
+# for embedded_files_tests.cpp
+dekaf2_embed_files(dekaf2-utests strings NAMESPACE utest_files)
+dekaf2_embed_files(dekaf2-utests strings NAMESPACE utest_files_de GLOB "de-*.json")
 target_compile_definitions(dekaf2-utests PRIVATE DEKAF2_UTEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 if (DEKAF2_HAS_SQLITE3)

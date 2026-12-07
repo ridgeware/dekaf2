@@ -58,9 +58,18 @@
 	#include <dekaf2/io/pipes/kpipe.h>
 #endif
 
+#if !defined(DEKAF2_IS_WINDOWS)
+	#include <dekaf2/system/filesystem/kfilesystem.h>
+	#include <dekaf2/system/os/ksystem.h>
+	#include <dekaf2/web/url/kurlencode.h>
+	#include <atomic>
+	#include <unistd.h>
+#endif
+
 DEKAF2_NAMESPACE_BEGIN
 
-// Each platform has SaveSecret(), LoadSecret(), DeleteSecret() and ListSecrets().
+// Each platform has SaveSecret(), LoadSecret(), DeleteSecret() and ListSecrets()
+// for the user scope, and the same with System in the name for the system scope.
 // They return 0, or a KSecretStore::ErrorCode with the description in sError.
 
 #if defined(DEKAF2_IS_MACOS)
@@ -135,6 +144,7 @@ uint16_t SecError(OSStatus Status, KString& sError)
 
 		case errSecAuthFailed:
 		case errSecUserCanceled:
+		case errSecInvalidOwnerEdit:
 			return KSecretStore::AccessDenied;
 
 		case errSecNoDefaultKeychain:
@@ -180,19 +190,40 @@ CFMutableDictionaryRef SecretQuery(KStringView sService, KStringView sKey)
 }
 
 //-----------------------------------------------------------------------------
+uint16_t LoadSecret(KStringView sService, KStringView sKey, KString& sValue, KString& sError);
+//-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
 uint16_t SaveSecret(KStringView sService, KStringView sKey, KStringView sValue, KString& sError)
 //-----------------------------------------------------------------------------
 {
+	// The keychain lets only the build of a program that stored a secret read it.
+	// It accepts an update from another build all the same, and in the login
+	// keychain no build can read the value after that. So a secret is replaced
+	// only by a program that can read it.
+	KString sStored;
+	auto    iCode = LoadSecret(sService, sKey, sStored, sError);
+
+	if (iCode != 0 && iCode != KSecretStore::NotFound)
+	{
+		return iCode;
+	}
+
+	sError.clear();
+
 	CFRef<CFMutableDictionaryRef> Query(SecretQuery(sService, sKey));
 	CFRef<CFDataRef>              Data(CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(sValue.data()), static_cast<CFIndex>(sValue.size())));
 
-	// update an existing item, else add one
-	CFRef<CFMutableDictionaryRef> Update(CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
-	CFDictionarySetValue(Update, kSecValueData, Data);
+	OSStatus Status;
 
-	auto Status = SecItemUpdate(Query, Update);
+	if (iCode == 0)
+	{
+		CFRef<CFMutableDictionaryRef> Update(CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+		CFDictionarySetValue(Update, kSecValueData, Data);
 
-	if (Status == errSecItemNotFound)
+		Status = SecItemUpdate(Query, Update);
+	}
+	else
 	{
 		CFDictionarySetValue(Query, kSecValueData, Data);
 		Status = SecItemAdd(Query, nullptr);
@@ -749,6 +780,460 @@ uint16_t ListSecrets(KStringView sService, std::vector<KString>& Keys, KString& 
 
 #endif
 
+// The system scope.
+
+#if defined(DEKAF2_IS_WINDOWS)
+
+namespace {
+
+//-----------------------------------------------------------------------------
+uint16_t NoSystemStore(KString& sError)
+//-----------------------------------------------------------------------------
+{
+	sError = "the system scope is not available on Windows";
+	return KSecretStore::NoStore;
+}
+
+//-----------------------------------------------------------------------------
+uint16_t SaveSystemSecret(KStringView, KStringView, KStringView, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	return NoSystemStore(sError);
+}
+
+//-----------------------------------------------------------------------------
+uint16_t LoadSystemSecret(KStringView, KStringView, KString&, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	return NoSystemStore(sError);
+}
+
+//-----------------------------------------------------------------------------
+uint16_t DeleteSystemSecret(KStringView, KStringView, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	return NoSystemStore(sError);
+}
+
+//-----------------------------------------------------------------------------
+uint16_t ListSystemSecrets(KStringView, std::vector<KString>&, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	return NoSystemStore(sError);
+}
+
+} // end of anonymous namespace
+
+#else
+
+// One file per secret, in a directory for root alone. On Linux the file is a
+// credential of systemd, encrypted with the key of the host. On macOS it is
+// the value itself.
+
+namespace {
+
+// a file name, and the name of a systemd credential, has at most this many bytes
+constexpr std::size_t iMaxFileNameSize = 255;
+
+//-----------------------------------------------------------------------------
+// a service or a key as part of a file name: all bytes except ASCII letters,
+// digits, '-', '_' and '~' are percent-encoded
+KString FileNamePart(KStringView sName)
+//-----------------------------------------------------------------------------
+{
+	KString sEncoded;
+	kUrlEncode(sName, sEncoded);
+
+	// The encoding leaves the dot as it is. In a file name it would make "." and
+	// "..", a hidden file, and on Linux the end of the service.
+	sEncoded.Replace(".", "%2E");
+
+	return sEncoded;
+}
+
+#if defined(DEKAF2_IS_MACOS)
+
+//-----------------------------------------------------------------------------
+// a directory per service
+KString SystemDirectory(KStringView sService)
+//-----------------------------------------------------------------------------
+{
+	return kFormat("/Library/Application Support/{}/secrets", FileNamePart(sService));
+}
+
+//-----------------------------------------------------------------------------
+// what the file names of a service start with
+KString SystemFilePrefix(KStringView)
+//-----------------------------------------------------------------------------
+{
+	return KString();
+}
+
+#else
+
+// systemd-creds refuses a larger value, and systemd 252 fails to decrypt one
+// that is only somewhat smaller than its limit of 1 MiB
+constexpr std::size_t iMaxSystemValueSize = 512 * 1024;
+
+//-----------------------------------------------------------------------------
+// the directory in which systemd looks for encrypted credentials, for all services
+KString SystemDirectory(KStringView)
+//-----------------------------------------------------------------------------
+{
+	return "/etc/credstore.encrypted";
+}
+
+//-----------------------------------------------------------------------------
+// what the file names of a service start with. FileNamePart() encodes a dot,
+// so the dot ends the service.
+KString SystemFilePrefix(KStringView sService)
+//-----------------------------------------------------------------------------
+{
+	return kFormat("{}.", FileNamePart(sService));
+}
+
+//-----------------------------------------------------------------------------
+// the kind and the description of a failed call of systemd-creds
+// @param iExit the exit code
+// @param sMessage what systemd-creds wrote to stderr
+uint16_t CredsFailure(int iExit, KStringView sMessage, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (iExit == DEKAF2_POPEN_COMMAND_NOT_FOUND)
+	{
+		sError = "systemd-creds is not installed";
+		return KSecretStore::NoStore;
+	}
+
+	if (sMessage.empty())
+	{
+		sError = kFormat("systemd-creds failed with exit code {}", iExit);
+		return KSecretStore::Failed;
+	}
+
+	sError = sMessage;
+
+	return KSecretStore::Failed;
+}
+
+#endif
+
+//-----------------------------------------------------------------------------
+// the file name of a secret, empty with the error set if it would be too long
+KString SystemFileName(KStringView sService, KStringView sKey, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	auto sName = SystemFilePrefix(sService);
+	sName += FileNamePart(sKey);
+
+	if (sName.size() > iMaxFileNameSize)
+	{
+		sError = kFormat("the file name of a secret has at most {} bytes, this one would have {}", iMaxFileNameSize, sName.size());
+		sName.clear();
+	}
+
+	return sName;
+}
+
+//-----------------------------------------------------------------------------
+// sets the error if this process is not root
+bool IsRoot(KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (::geteuid() != 0)
+	{
+		sError = "the system scope needs root";
+		return false;
+	}
+
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+uint16_t SaveSystemSecret(KStringView sService, KStringView sKey, KStringView sValue, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (!IsRoot(sError))
+	{
+		return KSecretStore::AccessDenied;
+	}
+
+	auto sName = SystemFileName(sService, sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+#if defined(DEKAF2_IS_LINUX)
+	if (sValue.size() > iMaxSystemValueSize)
+	{
+		sError = kFormat("a secret in the system scope has at most {} bytes", iMaxSystemValueSize);
+		return KSecretStore::TooLarge;
+	}
+#endif
+
+	auto sDirectory = SystemDirectory(sService);
+
+	if (!kDirExists(sDirectory))
+	{
+		// only the directory of the secrets is for root alone
+		KString sParent = kDirname(sDirectory);
+
+		if ((!kDirExists(sParent) && !kCreateDir(sParent)) || !kCreateDir(sDirectory, 0700))
+		{
+			sError = kFormat("cannot create the directory {}", sDirectory);
+			return KSecretStore::Failed;
+		}
+	}
+
+	// written next to the secret and then renamed, so that a failure leaves the old value
+	static std::atomic<uint32_t> s_iCounter { 0 };
+
+	auto sPath = kFormat("{}/{}", sDirectory, sName);
+	auto sTemp = kFormat("{}/.{}-{}.tmp", sDirectory, kGetPid(), ++s_iCounter);
+
+#if defined(DEKAF2_IS_LINUX)
+
+	// The value goes to the stdin of systemd-creds, it is never an argument. This
+	// side keeps its end of the pipe open to read the messages, so head ends the
+	// input of systemd-creds after the value. Name, size and file are parameters
+	// of the shell and not part of its command.
+	std::vector<KString> Args;
+
+	Args.emplace_back("/bin/sh");
+	Args.emplace_back("-c");
+	Args.emplace_back("head -c \"$2\" | systemd-creds encrypt --name=\"$1\" - \"$3\" 2>&1");
+	Args.emplace_back("sh");
+	Args.push_back(sName);
+	Args.push_back(kFormat("{}", sValue.size()));
+	Args.push_back(sTemp);
+
+	KPipe Pipe;
+
+	if (!Pipe.Open(std::move(Args), Environment()))
+	{
+		return CredsFailure(-1, KStringView{}, sError);
+	}
+
+	Pipe.Write(sValue);
+	Pipe.Flush();
+
+	KString sMessage;
+	Pipe.ReadRemaining(sMessage);
+	sMessage.Trim();
+
+	int iExit = Pipe.Close();
+
+	if (iExit != 0)
+	{
+		kRemoveFile(sTemp);
+		return CredsFailure(iExit, sMessage, sError);
+	}
+
+	if (!kChangeMode(sTemp, 0600))
+	{
+		kRemoveFile(sTemp);
+		sError = kFormat("cannot set the mode of {}", sTemp);
+		return KSecretStore::Failed;
+	}
+
+#else
+
+	if (!kWriteFile(sTemp, sValue, 0600))
+	{
+		kRemoveFile(sTemp);
+		sError = kFormat("cannot write {}", sTemp);
+		return KSecretStore::Failed;
+	}
+
+#endif
+
+	if (!kRename(sTemp, sPath))
+	{
+		kRemoveFile(sTemp);
+		sError = kFormat("cannot write {}", sPath);
+		return KSecretStore::Failed;
+	}
+
+	return 0;
+
+} // SaveSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t LoadSystemSecret(KStringView sService, KStringView sKey, KString& sValue, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (!IsRoot(sError))
+	{
+		return KSecretStore::AccessDenied;
+	}
+
+	auto sName = SystemFileName(sService, sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+	auto sPath = kFormat("{}/{}", SystemDirectory(sService), sName);
+
+	if (!kFileExists(sPath))
+	{
+		sError = "no secret with this key";
+		return KSecretStore::NotFound;
+	}
+
+#if defined(DEKAF2_IS_LINUX)
+
+	// stdout is the value alone. The name is part of the credential, and
+	// systemd-creds refuses a file that was renamed.
+	std::vector<KString> Args;
+
+	Args.emplace_back("systemd-creds");
+	Args.emplace_back("decrypt");
+	Args.push_back(kFormat("--name={}", sName));
+	Args.push_back(sPath);
+	Args.emplace_back("-");
+
+	KInPipe Pipe;
+	Pipe.SetStderr(KInPipe::Stderr::Discard);
+
+	if (!Pipe.Open(Args, Environment()))
+	{
+		return CredsFailure(-1, KStringView{}, sError);
+	}
+
+	KString sOutput;
+	Pipe.ReadRemaining(sOutput);
+
+	int iExit = Pipe.Close();
+
+	if (iExit != 0)
+	{
+		// ask again for the reason, with stderr in the stream
+		KString sMessage;
+		int iAgain = Run(std::move(Args), sMessage);
+
+		if (iAgain == 0)
+		{
+			// now it worked: the reason of the failure stays unknown
+			return CredsFailure(iExit, KStringView{}, sError);
+		}
+
+		return CredsFailure(iAgain, sMessage, sError);
+	}
+
+	sValue = std::move(sOutput);
+
+#else
+
+	KString sContent;
+
+	if (!kReadBinaryFile(sPath, sContent))
+	{
+		sError = kFormat("cannot read {}", sPath);
+		return KSecretStore::Failed;
+	}
+
+	sValue = std::move(sContent);
+
+#endif
+
+	return 0;
+
+} // LoadSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t DeleteSystemSecret(KStringView sService, KStringView sKey, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (!IsRoot(sError))
+	{
+		return KSecretStore::AccessDenied;
+	}
+
+	auto sName = SystemFileName(sService, sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+	auto sDirectory = SystemDirectory(sService);
+	auto sPath      = kFormat("{}/{}", sDirectory, sName);
+
+	if (kFileExists(sPath) && !kRemoveFile(sPath))
+	{
+		sError = kFormat("cannot remove {}", sPath);
+		return KSecretStore::Failed;
+	}
+
+#if defined(DEKAF2_IS_MACOS)
+	// The directories of a service go with its last secret. rmdir() removes
+	// only an empty directory.
+	KString sParent = kDirname(sDirectory);
+
+	if (::rmdir(sDirectory.c_str()) == 0)
+	{
+		::rmdir(sParent.c_str());
+	}
+#endif
+
+	return 0;
+
+} // DeleteSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t ListSystemSecrets(KStringView sService, std::vector<KString>& Keys, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	if (!IsRoot(sError))
+	{
+		return KSecretStore::AccessDenied;
+	}
+
+	auto sDirectory = SystemDirectory(sService);
+
+	if (!kDirExists(sDirectory))
+	{
+		return 0;
+	}
+
+	auto       sPrefix = SystemFilePrefix(sService);
+	KDirectory Directory(sDirectory, KFileType::FILE);
+
+	for (const auto& File : Directory)
+	{
+		KStringView sName = File.Filename();
+
+		if (!sName.starts_with(sPrefix))
+		{
+			continue;
+		}
+
+		sName.remove_prefix(sPrefix.size());
+
+		// A file of this class has the encoded key as the rest of its name. That
+		// leaves out the files of other services, which have a dot in the rest,
+		// and a file that is being written.
+		KString sKey;
+		kUrlDecode(sName, sKey);
+
+		if (!sKey.empty() && FileNamePart(sKey) == sName)
+		{
+			Keys.push_back(std::move(sKey));
+		}
+	}
+
+	return 0;
+
+} // ListSystemSecrets
+
+} // end of anonymous namespace
+
+#endif
+
 namespace {
 
 //-----------------------------------------------------------------------------
@@ -761,9 +1246,10 @@ bool IsText(KStringView sText)
 } // end of anonymous namespace
 
 //-----------------------------------------------------------------------------
-KSecretStore::KSecretStore(KString sService)
+KSecretStore::KSecretStore(KString sService, Scope scope)
 //-----------------------------------------------------------------------------
 : m_sService(std::move(sService))
+, m_Scope(scope)
 {
 } // ctor
 
@@ -814,8 +1300,19 @@ bool KSecretStore::Save(KStringView sKey, KStringView sValue)
 		return SetError("a secret is valid UTF-8 without zero bytes", InvalidInput);
 	}
 
-	KString sError;
-	auto iCode = SaveSecret(m_sService, sKey, sValue, sError);
+	KString  sError;
+	uint16_t iCode = 0;
+
+	switch (m_Scope)
+	{
+		case Scope::User:
+			iCode = SaveSecret(m_sService, sKey, sValue, sError);
+			break;
+
+		case Scope::System:
+			iCode = SaveSystemSecret(m_sService, sKey, sValue, sError);
+			break;
+	}
 
 	return iCode == 0 || SetError(sError, iCode);
 
@@ -832,8 +1329,19 @@ bool KSecretStore::Load(KStringView sKey, KString& sValue)
 		return false;
 	}
 
-	KString sError;
-	auto iCode = LoadSecret(m_sService, sKey, sValue, sError);
+	KString  sError;
+	uint16_t iCode = 0;
+
+	switch (m_Scope)
+	{
+		case Scope::User:
+			iCode = LoadSecret(m_sService, sKey, sValue, sError);
+			break;
+
+		case Scope::System:
+			iCode = LoadSystemSecret(m_sService, sKey, sValue, sError);
+			break;
+	}
 
 	return iCode == 0 || SetError(sError, iCode);
 
@@ -861,8 +1369,19 @@ bool KSecretStore::Delete(KStringView sKey)
 		return false;
 	}
 
-	KString sError;
-	auto iCode = DeleteSecret(m_sService, sKey, sError);
+	KString  sError;
+	uint16_t iCode = 0;
+
+	switch (m_Scope)
+	{
+		case Scope::User:
+			iCode = DeleteSecret(m_sService, sKey, sError);
+			break;
+
+		case Scope::System:
+			iCode = DeleteSystemSecret(m_sService, sKey, sError);
+			break;
+	}
 
 	return iCode == 0 || SetError(sError, iCode);
 
@@ -881,8 +1400,19 @@ std::vector<KString> KSecretStore::List()
 		return Keys;
 	}
 
-	KString sError;
-	auto iCode = ListSecrets(m_sService, Keys, sError);
+	KString  sError;
+	uint16_t iCode = 0;
+
+	switch (m_Scope)
+	{
+		case Scope::User:
+			iCode = ListSecrets(m_sService, Keys, sError);
+			break;
+
+		case Scope::System:
+			iCode = ListSystemSecrets(m_sService, Keys, sError);
+			break;
+	}
 
 	if (iCode != 0)
 	{

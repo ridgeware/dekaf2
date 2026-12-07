@@ -129,4 +129,89 @@ TEST_CASE("KSecretStore")
 		CHECK ( Store.List().empty() );
 		CHECK_FALSE ( Store.HasError() );
 	}
+
+	SECTION("system scope")
+	{
+		// a service of its own for every run, with characters that need encoding in a file name
+		KSecretStore Store(kFormat("dekaf2 utests {}.{}", kGetPid(), KUnixTime::now().to_time_t()), KSecretStore::Scope::System);
+
+		CHECK ( Store.GetScope() == KSecretStore::Scope::System );
+		CHECK ( KSecretStore("dekaf2-utests").GetScope() == KSecretStore::Scope::User );
+
+		if (!Store.Save("first key", "first value"))
+		{
+			// only root can use the system scope, on Linux it needs systemd-creds,
+			// and Windows has none: nothing to test here
+			auto iCode = Store.GetLastErrorCode();
+			INFO ( Store.GetLastError() );
+			CHECK ( (iCode == KSecretStore::AccessDenied || iCode == KSecretStore::NoStore) );
+			return;
+		}
+
+		KString sValue;
+		CHECK ( Store.Load("first key", sValue) );
+		CHECK ( sValue == "first value" );
+
+		// a second save replaces the value
+		CHECK ( Store.Save("first key", "second value") );
+		CHECK ( Store.Load("first key") == "second value" );
+
+		// no such secret
+		sValue = "untouched";
+		CHECK_FALSE ( Store.Load("no such key", sValue) );
+		CHECK ( Store.GetLastErrorCode() == KSecretStore::NotFound );
+		CHECK ( sValue == "untouched" );
+
+		// a key is no path and may have any characters
+		CHECK ( Store.Save("../schlüssel/für.größen", "gehäuse 日本語 €") );
+		CHECK ( Store.Load("../schlüssel/für.größen") == "gehäuse 日本語 €" );
+
+		CHECK ( Store.Save("empty", "") );
+		sValue = "untouched";
+		CHECK ( Store.Load("empty", sValue) );
+		CHECK ( sValue.empty() );
+
+		CHECK ( Store.Save("lines", "one\ntwo\n") );
+		CHECK ( Store.Load("lines") == "one\ntwo\n" );
+
+		// a key whose file name would be too long
+		CHECK_FALSE ( Store.Save(KString(300, 'x'), "value") );
+		CHECK ( Store.GetLastErrorCode() == KSecretStore::InvalidInput );
+
+		auto Keys = Store.List();
+		CHECK_FALSE ( Store.HasError() );
+		std::sort(Keys.begin(), Keys.end());
+		std::vector<KString> Expected { "../schlüssel/für.größen", "empty", "first key", "lines" };
+		CHECK ( Keys == Expected );
+
+		// other services do not see them, also one whose name starts with this one
+		KSecretStore Other(kFormat("{}.other", Store.GetService()), KSecretStore::Scope::System);
+		CHECK ( Other.List().empty() );
+		CHECK_FALSE ( Other.HasError() );
+		CHECK_FALSE ( Other.Load("first key", sValue) );
+		CHECK ( Other.GetLastErrorCode() == KSecretStore::NotFound );
+		CHECK ( Other.Save("first key", "of the other") );
+		CHECK ( Store.Load("first key") == "second value" );
+		CHECK ( Store.List().size() == 4 );
+		CHECK ( Other.List() == std::vector<KString>{ "first key" } );
+		CHECK ( Other.Delete("first key") );
+
+		// neither does the user scope
+		KSecretStore User(Store.GetService());
+		CHECK_FALSE ( User.Load("first key", sValue) );
+
+		CHECK ( Store.Delete("first key") );
+		CHECK_FALSE ( Store.Load("first key", sValue) );
+		CHECK ( Store.GetLastErrorCode() == KSecretStore::NotFound );
+
+		// removing what is not there is no error
+		CHECK ( Store.Delete("first key") );
+		CHECK_FALSE ( Store.HasError() );
+
+		CHECK ( Store.Delete("../schlüssel/für.größen") );
+		CHECK ( Store.Delete("empty") );
+		CHECK ( Store.Delete("lines") );
+		CHECK ( Store.List().empty() );
+		CHECK_FALSE ( Store.HasError() );
+	}
 }

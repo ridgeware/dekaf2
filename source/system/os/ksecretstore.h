@@ -58,11 +58,21 @@ DEKAF2_NAMESPACE_BEGIN
 /// @{
 
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-/// Keeps the secrets of a program (passwords, tokens) in the credential store
-/// of the logged-in user: the keychain on macOS, the Credential Manager on
-/// Windows, and the secret service on Linux, through its command line tool
-/// secret-tool. A secret is addressed by the name of a service, normally the
-/// name of the program, and a key.
+/// Keeps the secrets of a program (passwords, tokens). A secret is addressed
+/// by the name of a service, normally the name of the program, and a key.
+///
+/// In the user scope the secrets are in the credential store of the logged-in
+/// user: the keychain on macOS, the Credential Manager on Windows, and the
+/// secret service on Linux, through its command line tool secret-tool.
+///
+/// In the system scope the secrets belong to the machine, for a program that
+/// runs without a logged-in user. Only root can use it. On Linux a secret is a
+/// credential of systemd in /etc/credstore.encrypted with the name service.key,
+/// written and read with systemd-creds (systemd 250 or newer), and a unit can
+/// read it with LoadCredentialEncrypted=. On macOS it is a file for root alone
+/// in /Library/Application Support/service/secrets, not encrypted. In both,
+/// all bytes of the service and the key except ASCII letters, digits, '-',
+/// '_' and '~' are percent-encoded. Windows has no system scope yet.
 ///
 /// @code
 ///     KSecretStore Store("myprogram");
@@ -80,10 +90,10 @@ DEKAF2_NAMESPACE_BEGIN
 ///     }
 /// @endcode
 ///
-/// A value is text: valid UTF-8 without zero bytes. The stores limit its size,
-/// to 8191 bytes on Linux and to CRED_MAX_CREDENTIAL_BLOB_SIZE bytes on
-/// Windows. A service and a key are not empty, valid UTF-8, and have no zero
-/// bytes and no line breaks.
+/// A value is text: valid UTF-8 without zero bytes. The stores limit its size:
+/// in the user scope to 8191 bytes on Linux and to CRED_MAX_CREDENTIAL_BLOB_SIZE
+/// bytes on Windows, in the system scope to 512 KiB on Linux. A service and a
+/// key are not empty, valid UTF-8, and have no zero bytes and no line breaks.
 ///
 /// Every method clears the last error when it starts. After a failure,
 /// GetLastErrorCode() returns one of ErrorCode and GetLastError() a description.
@@ -101,15 +111,23 @@ public:
 		NotFound = 1,  ///< there is no secret with this key
 		InvalidInput,  ///< the service, the key or the value is not as described for the class
 		TooLarge,      ///< the value is larger than the store accepts
-		NoStore,       ///< this session has no credential store
+		NoStore,       ///< this session has no credential store, or the system has none for this scope
 		Locked,        ///< the store is locked
-		AccessDenied,  ///< the store refuses the access
+		AccessDenied,  ///< the store refuses the access, or the system scope is used without root
 		Failed         ///< any other failure
+	};
+
+	/// whose secrets these are
+	enum class Scope
+	{
+		User,   ///< of the logged-in user
+		System  ///< of the machine
 	};
 
 	//-----------------------------------------------------------------------------
 	/// @param sService the name under which the secrets are kept, normally the name of the program
-	KSecretStore(KString sService);
+	/// @param scope the scope of the secrets, default Scope::User
+	KSecretStore(KString sService, Scope scope = Scope::User);
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
@@ -159,6 +177,15 @@ public:
 		return m_sService;
 	}
 
+	//-----------------------------------------------------------------------------
+	/// @return the scope of the secrets
+	DEKAF2_NODISCARD
+	Scope GetScope() const
+	//-----------------------------------------------------------------------------
+	{
+		return m_Scope;
+	}
+
 //----------
 private:
 //----------
@@ -169,6 +196,7 @@ private:
 	bool CheckKey(KStringView sKey);
 
 	KString m_sService;
+	Scope   m_Scope;
 
 }; // KSecretStore
 

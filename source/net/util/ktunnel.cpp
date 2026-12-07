@@ -93,6 +93,7 @@
 #include <dekaf2/threading/execution/kthreads.h>
 #if DEKAF2_HAS_ED25519 && DEKAF2_HAS_X25519
 	#include <dekaf2/crypto/ec/kx25519.h>           // ephemeral DH for v2 handshake
+	#include <dekaf2/crypto/pqc/khybridkem.h>       // transcript fields and combiner of the hybrid key exchange
 	#include <dekaf2/crypto/kdf/khkdf.h>            // HKDF-SHA256 for session-key derivation
 	#include <dekaf2/crypto/hash/kmessagedigest.h>  // KSHA256 for FormatFingerprint
 #endif
@@ -1656,7 +1657,7 @@ public:
 	/// @return true if this build has ML-KEM
 	static constexpr bool IsAvailable()
 	{
-#if DEKAF2_HAS_MLKEM
+#if DEKAF2_HAS_HYBRIDKEM
 		return true;
 #else
 		return false;
@@ -1667,7 +1668,7 @@ public:
 	/// @return its encapsulation key, empty if there is none
 	KString CreateKey()
 	{
-#if DEKAF2_HAS_MLKEM
+#if DEKAF2_HAS_HYBRIDKEM
 		if (m_Key.Generate(KMLKEM::MLKEM1024))
 		{
 			return m_Key.GetPublicKeyRaw();
@@ -1680,7 +1681,7 @@ public:
 	/// @return the shared secret, empty on error
 	KString Decapsulate(KStringView sCiphertext) const
 	{
-#if DEKAF2_HAS_MLKEM
+#if DEKAF2_HAS_HYBRIDKEM
 		return m_Key.Decapsulate(sCiphertext);
 #else
 		return {};
@@ -1691,7 +1692,7 @@ public:
 	/// @return false if sEncapsulationKey is no key of ML-KEM-1024
 	static bool Encapsulate(KStringView sEncapsulationKey, KString& sCiphertext, KString& sShared)
 	{
-#if DEKAF2_HAS_MLKEM
+#if DEKAF2_HAS_HYBRIDKEM
 		KMLKEM Peer;
 
 		if (Peer.CreateFromRaw(sEncapsulationKey, KMLKEM::MLKEM1024))
@@ -1711,33 +1712,17 @@ public:
 private:
 //----------
 
-#if DEKAF2_HAS_MLKEM
+#if DEKAF2_HAS_HYBRIDKEM
 	KMLKEM m_Key;
 #endif
 
 }; // HybridKEM
 
 //-----------------------------------------------------------------------------
-/// appends a field with its size in front (32 bits, MSB first), so that the
-/// fields of a transcript cannot run into each other
-void AppendField(KString& sTranscript, KStringView sField)
-//-----------------------------------------------------------------------------
-{
-	auto iSize = sField.size();
-
-	for (int iShift = 24; iShift >= 0; iShift -= 8)
-	{
-		sTranscript.push_back(static_cast<char>((iSize >> iShift) & 0xff));
-	}
-
-	sTranscript.append(sField);
-
-} // AppendField
-
-//-----------------------------------------------------------------------------
 /// The byte string that the waiting side signs in a handshake with the hybrid
 /// key exchange, and whose digest goes into the key derivation. It holds every
-/// public value of the handshake.
+/// public value of the handshake. Empty in a build without the hybrid exchange,
+/// which never gets here.
 KString BuildHybridTranscript(KStringView sEpubClient,
                               KStringView sEpubServer,
                               KStringView sNonceClient,
@@ -1749,26 +1734,29 @@ KString BuildHybridTranscript(KStringView sEpubClient,
 //-----------------------------------------------------------------------------
 {
 	KString sTranscript;
+#if DEKAF2_HAS_HYBRIDKEM
 	sTranscript.reserve(11 + 9 * 4 + 32 + 32 + 16 + 16 + sNode.size() + s_sHybridKEM.size()
 	                    + sEncapsulationKey.size() + sCiphertext.size() + sIdentity.size());
 	sTranscript.append("ktunnel-v3");
 	sTranscript.push_back('\0');
-	AppendField(sTranscript, sEpubClient);
-	AppendField(sTranscript, sEpubServer);
-	AppendField(sTranscript, sNonceClient);
-	AppendField(sTranscript, sNonceServer);
-	AppendField(sTranscript, sNode);
-	AppendField(sTranscript, s_sHybridKEM);
-	AppendField(sTranscript, sEncapsulationKey);
-	AppendField(sTranscript, sCiphertext);
-	AppendField(sTranscript, sIdentity);
+	KHybridKEM::AppendField(sTranscript, sEpubClient);
+	KHybridKEM::AppendField(sTranscript, sEpubServer);
+	KHybridKEM::AppendField(sTranscript, sNonceClient);
+	KHybridKEM::AppendField(sTranscript, sNonceServer);
+	KHybridKEM::AppendField(sTranscript, sNode);
+	KHybridKEM::AppendField(sTranscript, s_sHybridKEM);
+	KHybridKEM::AppendField(sTranscript, sEncapsulationKey);
+	KHybridKEM::AppendField(sTranscript, sCiphertext);
+	KHybridKEM::AppendField(sTranscript, sIdentity);
+#endif
 	return sTranscript;
 
 } // BuildHybridTranscript
 
 //-----------------------------------------------------------------------------
 /// derives the payload keys of the hybrid key exchange from the shared secrets
-/// of both exchanges, with the digest of the transcript as the salt
+/// of both exchanges and from the transcript, with the combiner of KHybridKEM.
+/// The keys stay empty on error.
 void DeriveHybridKeys(KStringView sTranscript,
                       KStringView sKEMShared,
                       KStringView sX25519Shared,
@@ -1776,13 +1764,11 @@ void DeriveHybridKeys(KStringView sTranscript,
                       KString&    sKeyS2C)
 //-----------------------------------------------------------------------------
 {
-	// the secret of ML-KEM comes first, as in the hybrid groups of TLS 1.3
-	KString sIKM(sKEMShared);
-	sIKM += sX25519Shared;
-
-	auto sPRK = KHKDF::Extract(KSHA384(sTranscript).Digest(), sIKM, KHKDF::SHA384);
-	sKeyC2S   = KHKDF::Expand(sPRK, "ktunnel-v3 c2s", 32, KHKDF::SHA384);
-	sKeyS2C   = KHKDF::Expand(sPRK, "ktunnel-v3 s2c", 32, KHKDF::SHA384);
+#if DEKAF2_HAS_HYBRIDKEM
+	// one key per direction
+	sKeyC2S = KHybridKEM::Combine(sKEMShared, sX25519Shared, sTranscript, "ktunnel-v3 c2s");
+	sKeyS2C = KHybridKEM::Combine(sKEMShared, sX25519Shared, sTranscript, "ktunnel-v3 s2c");
+#endif
 
 } // DeriveHybridKeys
 

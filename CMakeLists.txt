@@ -1750,6 +1750,7 @@ set (BITS_HEADERS
 	source/net/udp/bits/kdatagramstreambuf.h
 	source/system/filesystem/bits/kfilesystem.h
 	source/system/filesystem/bits/kfilewatchsystem.h
+	source/system/os/bits/kservice_utils.h
 	source/system/process/bits/kbasepipe.h
 	source/system/process/bits/kbaseprocess.h
 	source/system/process/bits/kwindowsprocess.h
@@ -2283,6 +2284,7 @@ set (SOURCES
 	source/system/filesystem/bits/kfilewatch_linux.cpp
 	source/system/filesystem/bits/kfilewatch_macos.cpp
 	source/system/filesystem/bits/kfilewatch_windows.cpp
+	source/system/os/bits/kservice_utils.cpp
 	source/system/os/kgetruntimestack.cpp
 	source/system/os/kheapmon.cpp
 	source/system/os/ksecretstore.cpp

@@ -41,6 +41,7 @@
 */
 
 #include <dekaf2/system/os/kservice.h>
+#include <dekaf2/system/os/bits/kservice_utils.h>
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/strings/kstring.h>
@@ -86,6 +87,9 @@
 #endif
 
 DEKAF2_NAMESPACE_BEGIN
+
+// paths, labels and the calls of systemctl and launchctl
+using namespace detail::kservice;
 
 namespace {
 
@@ -468,22 +472,6 @@ KString ServiceBinary(SC_HANDLE svc)
 
 #endif // DEKAF2_IS_WINDOWS
 
-#if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
-
-//-----------------------------------------------------------------------------
-/// Double-quote a value so it is safe to pass through /bin/sh. Uses dekaf2's
-/// kEscapeForQuotedCommands() to backslash-escape shell metacharacters that
-/// survive inside double quotes (", \, `, $, NUL). Used for both
-/// systemctl (Linux) and launchctl (macOS) invocations.
-KString QuoteForShell(KStringView sValue)
-//-----------------------------------------------------------------------------
-{
-	return kFormat("\"{}\"", kEscapeForQuotedCommands(sValue));
-
-} // QuoteForShell
-
-#endif // DEKAF2_IS_LINUX || DEKAF2_IS_MACOS
-
 #ifdef DEKAF2_IS_LINUX
 
 //-----------------------------------------------------------------------------
@@ -554,103 +542,6 @@ bool SdNotify(KStringView sMessage)
 	return true;
 
 } // SdNotify
-
-//-----------------------------------------------------------------------------
-/// Filesystem path of the systemd unit file for sServiceName under the
-/// requested scope. Returns an empty string for user scope when $HOME cannot
-/// be resolved.
-KString UnitFilePath(KStringView sServiceName, bool bUserScope)
-//-----------------------------------------------------------------------------
-{
-	if (bUserScope)
-	{
-		KString sBase = kGetEnv("XDG_CONFIG_HOME");
-
-		if (sBase.empty())
-		{
-			sBase = kGetHome();
-
-			if (sBase.empty())
-			{
-				return {};
-			}
-			sBase += "/.config";
-		}
-
-		return kFormat("{}/systemd/user/{}.service", sBase, sServiceName);
-	}
-
-	return kFormat("/etc/systemd/system/{}.service", sServiceName);
-
-} // UnitFilePath
-
-//-----------------------------------------------------------------------------
-/// Returns the scope of a previously-installed service by probing both the
-/// system and the user unit-file locations. *pUserScope is set to the
-/// detected scope (unchanged if nothing was found).
-bool DetectInstalledScope(KStringView sServiceName, bool* pUserScope)
-//-----------------------------------------------------------------------------
-{
-	if (kFileExists(UnitFilePath(sServiceName, false)))
-	{
-		if (pUserScope) *pUserScope = false;
-		return true;
-	}
-
-	KString sUserPath = UnitFilePath(sServiceName, true);
-
-	if (!sUserPath.empty() && kFileExists(sUserPath))
-	{
-		if (pUserScope) *pUserScope = true;
-		return true;
-	}
-
-	return false;
-
-} // DetectInstalledScope
-
-//-----------------------------------------------------------------------------
-/// Run `systemctl [--user] <args>` synchronously, return its exit code.
-int Systemctl(bool bUserScope, KStringView sArgs)
-//-----------------------------------------------------------------------------
-{
-	KString sCmd = "systemctl";
-
-	if (bUserScope)
-	{
-		sCmd += " --user";
-	}
-
-	sCmd += ' ';
-	sCmd += sArgs;
-
-	return kSystem(sCmd);
-
-} // Systemctl
-
-//-----------------------------------------------------------------------------
-/// Run `systemctl [--user] <args>` synchronously, capture its stdout into
-/// sOutputOut. Trailing whitespace is stripped so callers can compare against
-/// "active", "inactive", etc.
-int SystemctlCapture(bool bUserScope, KStringView sArgs, KString& sOutputOut)
-//-----------------------------------------------------------------------------
-{
-	KString sCmd = "systemctl";
-
-	if (bUserScope)
-	{
-		sCmd += " --user";
-	}
-
-	sCmd += ' ';
-	sCmd += sArgs;
-
-	sOutputOut.clear();
-	int iExit = kSystem(sCmd, sOutputOut);
-	sOutputOut.TrimRight();
-	return iExit;
-
-} // SystemctlCapture
 
 //-----------------------------------------------------------------------------
 /// Enable systemd lingering for the invoking user, so their user manager (and
@@ -769,113 +660,6 @@ KString BuildUnitFile(KStringView sServiceName, const KService::InstallOptions& 
 #endif // DEKAF2_IS_LINUX
 
 #ifdef DEKAF2_IS_MACOS
-
-//-----------------------------------------------------------------------------
-/// Apply Apple's reverse-DNS label convention. If sServiceName already
-/// contains a dot it is assumed to be a fully-qualified label and is passed
-/// through unchanged; otherwise it is prefixed with "org.dekaf2." so it is
-/// globally unique without the caller needing to care.
-KString MakeLabel(KStringView sServiceName)
-//-----------------------------------------------------------------------------
-{
-	if (sServiceName.find('.') != KStringView::npos)
-	{
-		return KString(sServiceName);
-	}
-	return kFormat("org.dekaf2.{}", sServiceName);
-
-} // MakeLabel
-
-//-----------------------------------------------------------------------------
-/// Filesystem path of the launchd plist for sLabel under the requested scope.
-/// Returns an empty string for user scope when $HOME cannot be resolved.
-KString PlistPath(KStringView sLabel, bool bUserScope)
-//-----------------------------------------------------------------------------
-{
-	if (bUserScope)
-	{
-		KString sHome = kGetHome();
-
-		if (sHome.empty())
-		{
-			return {};
-		}
-		return kFormat("{}/Library/LaunchAgents/{}.plist", sHome, sLabel);
-	}
-
-	return kFormat("/Library/LaunchDaemons/{}.plist", sLabel);
-
-} // PlistPath
-
-//-----------------------------------------------------------------------------
-/// Stdout / stderr log paths used in the plist. First = stdout, second = stderr.
-/// Empty pair if user-scope but $HOME cannot be resolved.
-std::pair<KString, KString> LogPaths(KStringView sLabel, bool bUserScope)
-//-----------------------------------------------------------------------------
-{
-	if (bUserScope)
-	{
-		KString sHome = kGetHome();
-
-		if (sHome.empty())
-		{
-			return {};
-		}
-		return { kFormat("{}/Library/Logs/{}.out", sHome, sLabel),
-		         kFormat("{}/Library/Logs/{}.err", sHome, sLabel) };
-	}
-
-	return { kFormat("/var/log/{}.out", sLabel),
-	         kFormat("/var/log/{}.err", sLabel) };
-
-} // LogPaths
-
-//-----------------------------------------------------------------------------
-/// Determine which scope holds the installed plist for sLabel by probing both
-/// well-known locations. *pUserScope is set to the detected scope (unchanged
-/// if nothing was found).
-bool DetectInstalledScope(KStringView sLabel, bool* pUserScope)
-//-----------------------------------------------------------------------------
-{
-	if (kFileExists(PlistPath(sLabel, false)))
-	{
-		if (pUserScope) *pUserScope = false;
-		return true;
-	}
-
-	KString sUserPath = PlistPath(sLabel, true);
-
-	if (!sUserPath.empty() && kFileExists(sUserPath))
-	{
-		if (pUserScope) *pUserScope = true;
-		return true;
-	}
-
-	return false;
-
-} // DetectInstalledScope
-
-//-----------------------------------------------------------------------------
-/// Run `launchctl <args>` synchronously, return its exit code.
-int Launchctl(KStringView sArgs)
-//-----------------------------------------------------------------------------
-{
-	return kSystem(kFormat("launchctl {}", sArgs));
-
-} // Launchctl
-
-//-----------------------------------------------------------------------------
-/// Run `launchctl <args>` synchronously, capture its stdout. Trailing
-/// whitespace is stripped.
-int LaunchctlCapture(KStringView sArgs, KString& sOutputOut)
-//-----------------------------------------------------------------------------
-{
-	sOutputOut.clear();
-	int iExit = kSystem(kFormat("launchctl {}", sArgs), sOutputOut);
-	sOutputOut.TrimRight();
-	return iExit;
-
-} // LaunchctlCapture
 
 //-----------------------------------------------------------------------------
 /// Append one `<key>K</key><string>V</string>` pair to a plist dict node.

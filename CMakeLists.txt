@@ -2581,9 +2581,10 @@ if (IS_WINDOWS)
 	# Manager APIs used by KService, the logon of KPTY and the Credential
 	# Manager of KSecretStore, userenv for the
 	# profile and environment of the user that KPTY logs on, psapi for the
-	# performance information of KSystemStats, and ole32, oleaut32 and taskschd
-	# for the Task Scheduler of KScheduledTask
-	set (WINDOWS_LIBRARIES "dbghelp" "iphlpapi" "advapi32" "userenv" "psapi" "ole32" "oleaut32" "taskschd")
+	# performance information of KSystemStats, ole32, oleaut32 and taskschd
+	# for the Task Scheduler of KScheduledTask, and crypt32 for the data
+	# protection (DPAPI) of the system scope of KSecretStore
+	set (WINDOWS_LIBRARIES "dbghelp" "iphlpapi" "advapi32" "userenv" "psapi" "ole32" "oleaut32" "taskschd" "crypt32")
 endif()
 
 set(DEKAF2_SOURCE_FILES

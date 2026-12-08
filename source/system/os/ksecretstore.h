@@ -66,13 +66,19 @@ DEKAF2_NAMESPACE_BEGIN
 /// secret service on Linux, through its command line tool secret-tool.
 ///
 /// In the system scope the secrets belong to the machine, for a program that
-/// runs without a logged-in user. Only root can use it. On Linux a secret is a
-/// credential of systemd in /etc/credstore.encrypted with the name service.key,
-/// written and read with systemd-creds (systemd 250 or newer), and a unit can
-/// read it with LoadCredentialEncrypted=. On macOS it is a file for root alone
-/// in /Library/Application Support/service/secrets, not encrypted. In both,
-/// all bytes of the service and the key except ASCII letters, digits, '-',
-/// '_' and '~' are percent-encoded. Windows has no system scope yet.
+/// runs without a logged-in user. Only root can use it, on Windows an elevated
+/// process. On Linux a secret is a credential of systemd in
+/// /etc/credstore.encrypted with the name service.key, written and read with
+/// systemd-creds (systemd 250 or newer), and a unit can read it with
+/// LoadCredentialEncrypted=. On macOS it is a file for root alone in
+/// /Library/Application Support/service/secrets, not encrypted. In both, all
+/// bytes of the service and the key except ASCII letters, digits, '-', '_'
+/// and '~' are percent-encoded. On Windows it is a value of the registry
+/// key HKLM\SOFTWARE\service\Secrets, encrypted with the key of the machine
+/// (DPAPI). Every local account can decrypt with that key, so the access rights
+/// of the registry key protect a secret: the key is created for the system
+/// account and the administrators alone. An existing key keeps its access
+/// rights, and an account that those admit can use the scope without elevation.
 ///
 /// @code
 ///     KSecretStore Store("myprogram");
@@ -92,8 +98,9 @@ DEKAF2_NAMESPACE_BEGIN
 ///
 /// A value is text: valid UTF-8 without zero bytes. The stores limit its size:
 /// in the user scope to 8191 bytes on Linux and to CRED_MAX_CREDENTIAL_BLOB_SIZE
-/// bytes on Windows, in the system scope to 512 KiB on Linux. A service and a
-/// key are not empty, valid UTF-8, and have no zero bytes and no line breaks.
+/// bytes on Windows, in the system scope to 512 KiB on Linux and Windows. A
+/// service and a key are not empty, valid UTF-8, and have no zero bytes and no
+/// line breaks.
 ///
 /// Every method clears the last error when it starts. After a failure,
 /// GetLastErrorCode() returns one of ErrorCode and GetLastError() a description.

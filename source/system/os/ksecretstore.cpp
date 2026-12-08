@@ -52,6 +52,9 @@
 	#include <dekaf2/system/process/bits/kwindowsprocess.h>
 	#include <windows.h>
 	#include <wincred.h>
+	#include <wincrypt.h>
+	#include <sddl.h>
+	#include <memory>
 	#include <string>
 #elif defined(DEKAF2_IS_LINUX)
 	#include <dekaf2/io/pipes/kinpipe.h>
@@ -784,43 +787,440 @@ uint16_t ListSecrets(KStringView sService, std::vector<KString>& Keys, KString& 
 
 #if defined(DEKAF2_IS_WINDOWS)
 
+// One value per secret in the registry key HKLM\SOFTWARE\service\Secrets. The
+// name of the value is the key of the secret, its data the secret encrypted
+// with the key of the machine (DPAPI). Every local account can decrypt such
+// data, so it is the access rights of the registry key that protect a secret:
+// the key is created for the system account and the administrators alone.
+
 namespace {
 
+// the registry is no place for large values, and this is the limit of the system scope on Linux
+constexpr std::size_t iMaxSystemValueSize = 512 * 1024;
+
+// the name of a registry value has at most this many UTF-16 code units
+constexpr std::size_t iMaxValueNameSize = 16383;
+
+// the registry key of the secrets, below the key of the service
+constexpr wchar_t sSecretsKey[] = L"Secrets";
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+// frees memory that a call of Windows allocated with LocalAlloc()
+struct LocalDeleter
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+	void operator()(void* p) const { ::LocalFree(p); }
+};
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+// the handle of a registry key, closed when the scope ends
+class RegKey
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	RegKey() = default;
+	~RegKey() { Close(); }
+
+	RegKey(const RegKey&) = delete;
+	RegKey& operator=(const RegKey&) = delete;
+
+	// for a call that hands out the handle - the object must be empty
+	HKEY* operator&()     { return &m_hKey; }
+	operator HKEY() const { return m_hKey;  }
+
+	void Close()
+	{
+		if (m_hKey)
+		{
+			::RegCloseKey(m_hKey);
+			m_hKey = nullptr;
+		}
+	}
+
+//------
+private:
+//------
+
+	HKEY m_hKey { nullptr };
+
+}; // RegKey
+
 //-----------------------------------------------------------------------------
-uint16_t NoSystemStore(KString& sError)
+// the kind and the description of a failed call of the registry
+uint16_t RegError(LSTATUS iError, KStringView sService, KString& sError)
 //-----------------------------------------------------------------------------
 {
-	sError = "the system scope is not available on Windows";
-	return KSecretStore::NoStore;
+	if (iError == ERROR_ACCESS_DENIED)
+	{
+		sError = kFormat("no access to the secrets of '{}' in the registry - without other access rights on their key the system scope needs an elevated process", sService);
+		return KSecretStore::AccessDenied;
+	}
+
+	sError = KWindowsProcess::ErrorText(static_cast<uint32_t>(iError));
+
+	return KSecretStore::Failed;
 }
 
 //-----------------------------------------------------------------------------
-uint16_t SaveSystemSecret(KStringView, KStringView, KStringView, KString& sError)
+// the path of the registry key of a service, below HKEY_LOCAL_MACHINE
+std::wstring ServiceKeyPath(KStringView sService)
 //-----------------------------------------------------------------------------
 {
-	return NoSystemStore(sError);
+	KString sPath = "SOFTWARE\\";
+
+	// a backslash would start a key of its own
+	for (auto ch : sService)
+	{
+		switch (ch)
+		{
+			case '\\':
+				sPath += "%5C";
+				break;
+
+			case '%':
+				sPath += "%25";
+				break;
+
+			default:
+				sPath += ch;
+				break;
+		}
+	}
+
+	return kutf::Convert<std::wstring>(sPath);
 }
 
 //-----------------------------------------------------------------------------
-uint16_t LoadSystemSecret(KStringView, KStringView, KString&, KString& sError)
+// the name of the registry value of a secret, empty with the error set if it would be too long
+std::wstring ValueName(KStringView sKey, KString& sError)
 //-----------------------------------------------------------------------------
 {
-	return NoSystemStore(sError);
+	auto sName = kutf::Convert<std::wstring>(sKey);
+
+	if (sName.size() > iMaxValueNameSize)
+	{
+		sError = kFormat("the name of a registry value has at most {} UTF-16 code units, this one would have {}", iMaxValueNameSize, sName.size());
+		sName.clear();
+	}
+
+	return sName;
 }
 
 //-----------------------------------------------------------------------------
-uint16_t DeleteSystemSecret(KStringView, KStringView, KString& sError)
+// Opens the registry key with the secrets of a service, in the 64 bit view of
+// the registry also for a 32 bit process
+LSTATUS OpenSecretsKey(KStringView sService, REGSAM iAccess, RegKey& Secrets)
 //-----------------------------------------------------------------------------
 {
-	return NoSystemStore(sError);
+	auto sPath = ServiceKeyPath(sService);
+	sPath += L'\\';
+	sPath += sSecretsKey;
+
+	return ::RegOpenKeyExW(HKEY_LOCAL_MACHINE, sPath.c_str(), 0, iAccess | KEY_WOW64_64KEY, &Secrets);
 }
 
 //-----------------------------------------------------------------------------
-uint16_t ListSystemSecrets(KStringView, std::vector<KString>&, KString& sError)
+// Creates the registry key with the secrets of a service, and the key of the
+// service if it is missing
+LSTATUS CreateSecretsKey(KStringView sService, REGSAM iAccess, RegKey& Secrets)
 //-----------------------------------------------------------------------------
 {
-	return NoSystemStore(sError);
+	// The key is for the system account and the administrators alone, and does
+	// not inherit the read access that all users have to the key of the service.
+	// Its owner is the group of the administrators and not the account that
+	// creates it, as an owner can change the access rights without elevation.
+	PSECURITY_DESCRIPTOR pDescriptor = nullptr;
+
+	if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)", SDDL_REVISION_1, &pDescriptor, nullptr))
+	{
+		return static_cast<LSTATUS>(::GetLastError());
+	}
+
+	std::unique_ptr<void, LocalDeleter> Descriptor(pDescriptor);
+
+	SECURITY_ATTRIBUTES Attributes {};
+	Attributes.nLength              = sizeof(Attributes);
+	Attributes.lpSecurityDescriptor = pDescriptor;
+
+	RegKey Service;
+	auto   sPath  = ServiceKeyPath(sService);
+	auto   iError = ::RegCreateKeyExW(HKEY_LOCAL_MACHINE, sPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+	                                  KEY_CREATE_SUB_KEY | KEY_WOW64_64KEY, nullptr, &Service, nullptr);
+
+	if (iError != ERROR_SUCCESS)
+	{
+		return iError;
+	}
+
+	return ::RegCreateKeyExW(Service, sSecretsKey, 0, nullptr, REG_OPTION_NON_VOLATILE,
+	                         iAccess | KEY_WOW64_64KEY, &Attributes, &Secrets, nullptr);
 }
+
+//-----------------------------------------------------------------------------
+// true if a registry key has no values and no keys below it
+bool IsEmptyKey(const RegKey& Key)
+//-----------------------------------------------------------------------------
+{
+	DWORD iSubKeys = 0;
+	DWORD iValues  = 0;
+
+	return ::RegQueryInfoKeyW(Key, nullptr, nullptr, nullptr, &iSubKeys, nullptr, nullptr, &iValues, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS
+	    && iSubKeys == 0
+	    && iValues  == 0;
+}
+
+//-----------------------------------------------------------------------------
+// What an encrypted secret is bound to: its service and its key. A value of the
+// registry that was renamed or moved to another service does not decrypt.
+KString Binding(KStringView sService, KStringView sKey)
+//-----------------------------------------------------------------------------
+{
+	// neither has a zero byte
+	KString sBinding(sService);
+	sBinding += '\0';
+	sBinding += sKey;
+
+	return sBinding;
+}
+
+//-----------------------------------------------------------------------------
+// bytes as DPAPI takes them
+DATA_BLOB ToBlob(KStringView sData)
+//-----------------------------------------------------------------------------
+{
+	// DPAPI refuses a null pointer, which an empty view can have
+	static BYTE s_NoData = 0;
+
+	DATA_BLOB Blob;
+	Blob.cbData = static_cast<DWORD>(sData.size());
+	Blob.pbData = sData.empty() ? &s_NoData : reinterpret_cast<BYTE*>(const_cast<char*>(sData.data()));
+
+	return Blob;
+}
+
+//-----------------------------------------------------------------------------
+uint16_t SaveSystemSecret(KStringView sService, KStringView sKey, KStringView sValue, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	auto sName = ValueName(sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+	if (sValue.size() > iMaxSystemValueSize)
+	{
+		sError = kFormat("a secret in the system scope has at most {} bytes", iMaxSystemValueSize);
+		return KSecretStore::TooLarge;
+	}
+
+	RegKey Secrets;
+	auto   iError = OpenSecretsKey(sService, KEY_SET_VALUE, Secrets);
+
+	if (iError == ERROR_FILE_NOT_FOUND)
+	{
+		iError = CreateSecretsKey(sService, KEY_SET_VALUE, Secrets);
+	}
+
+	if (iError != ERROR_SUCCESS)
+	{
+		return RegError(iError, sService, sError);
+	}
+
+	auto      sBinding  = Binding(sService, sKey);
+	auto      Plain     = ToBlob(sValue);
+	auto      Entropy   = ToBlob(sBinding);
+	DATA_BLOB Encrypted {};
+
+	if (!::CryptProtectData(&Plain, nullptr, &Entropy, nullptr, nullptr, CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &Encrypted))
+	{
+		sError = kFormat("cannot encrypt the secret: {}", KWindowsProcess::ErrorText(::GetLastError()));
+		return KSecretStore::Failed;
+	}
+
+	std::unique_ptr<BYTE, LocalDeleter> EncryptedData(Encrypted.pbData);
+
+	iError = ::RegSetValueExW(Secrets, sName.c_str(), 0, REG_BINARY, Encrypted.pbData, Encrypted.cbData);
+
+	if (iError != ERROR_SUCCESS)
+	{
+		return RegError(iError, sService, sError);
+	}
+
+	return 0;
+
+} // SaveSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t LoadSystemSecret(KStringView sService, KStringView sKey, KString& sValue, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	auto sName = ValueName(sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+	RegKey  Secrets;
+	KString sEncrypted;
+	DWORD   iType  = 0;
+	DWORD   iSize  = 0;
+	auto    iError = OpenSecretsKey(sService, KEY_QUERY_VALUE, Secrets);
+
+	if (iError == ERROR_SUCCESS)
+	{
+		// the size of the data
+		iError = ::RegQueryValueExW(Secrets, sName.c_str(), nullptr, &iType, nullptr, &iSize);
+	}
+
+	if (iError == ERROR_SUCCESS && iSize > 0)
+	{
+		sEncrypted.resize(iSize);
+		iError = ::RegQueryValueExW(Secrets, sName.c_str(), nullptr, &iType, reinterpret_cast<BYTE*>(&sEncrypted[0]), &iSize);
+	}
+
+	if (iError == ERROR_FILE_NOT_FOUND)
+	{
+		sError = "no secret with this key";
+		return KSecretStore::NotFound;
+	}
+
+	if (iError != ERROR_SUCCESS)
+	{
+		return RegError(iError, sService, sError);
+	}
+
+	if (iType != REG_BINARY)
+	{
+		sError = "the value in the registry is not a secret of this class";
+		return KSecretStore::Failed;
+	}
+
+	sEncrypted.resize(iSize);
+
+	auto      sBinding  = Binding(sService, sKey);
+	auto      Encrypted = ToBlob(sEncrypted);
+	auto      Entropy   = ToBlob(sBinding);
+	DATA_BLOB Plain {};
+
+	if (!::CryptUnprotectData(&Encrypted, nullptr, &Entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &Plain))
+	{
+		sError = kFormat("cannot decrypt the secret: {}", KWindowsProcess::ErrorText(::GetLastError()));
+		return KSecretStore::Failed;
+	}
+
+	std::unique_ptr<BYTE, LocalDeleter> PlainData(Plain.pbData);
+
+	sValue.assign(reinterpret_cast<const char*>(Plain.pbData), Plain.cbData);
+
+	return 0;
+
+} // LoadSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t DeleteSystemSecret(KStringView sService, KStringView sKey, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	auto sName = ValueName(sKey, sError);
+
+	if (sName.empty())
+	{
+		return KSecretStore::InvalidInput;
+	}
+
+	RegKey Secrets;
+	auto   iError = OpenSecretsKey(sService, KEY_SET_VALUE | KEY_QUERY_VALUE, Secrets);
+
+	if (iError == ERROR_FILE_NOT_FOUND)
+	{
+		return 0;
+	}
+
+	if (iError == ERROR_SUCCESS)
+	{
+		iError = ::RegDeleteValueW(Secrets, sName.c_str());
+	}
+
+	if (iError != ERROR_SUCCESS && iError != ERROR_FILE_NOT_FOUND)
+	{
+		return RegError(iError, sService, sError);
+	}
+
+	// The registry keys of a service go with its last secret. The key of the
+	// service stays if it has anything else.
+	if (IsEmptyKey(Secrets))
+	{
+		Secrets.Close();
+
+		RegKey Service;
+		auto   sPath = ServiceKeyPath(sService);
+
+		if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, sPath.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &Service) == ERROR_SUCCESS
+		 && ::RegDeleteKeyExW(Service, sSecretsKey, KEY_WOW64_64KEY, 0) == ERROR_SUCCESS
+		 && IsEmptyKey(Service))
+		{
+			Service.Close();
+			::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, sPath.c_str(), KEY_WOW64_64KEY, 0);
+		}
+	}
+
+	return 0;
+
+} // DeleteSystemSecret
+
+//-----------------------------------------------------------------------------
+uint16_t ListSystemSecrets(KStringView sService, std::vector<KString>& Keys, KString& sError)
+//-----------------------------------------------------------------------------
+{
+	RegKey Secrets;
+	auto   iError = OpenSecretsKey(sService, KEY_QUERY_VALUE, Secrets);
+
+	if (iError == ERROR_FILE_NOT_FOUND)
+	{
+		return 0;
+	}
+
+	if (iError != ERROR_SUCCESS)
+	{
+		return RegError(iError, sService, sError);
+	}
+
+	// with room for the zero at the end
+	std::vector<wchar_t> Name(iMaxValueNameSize + 1);
+
+	for (DWORD iIndex = 0;; ++iIndex)
+	{
+		DWORD iSize = static_cast<DWORD>(Name.size());
+		DWORD iType = 0;
+
+		iError = ::RegEnumValueW(Secrets, iIndex, Name.data(), &iSize, nullptr, &iType, nullptr, nullptr);
+
+		if (iError == ERROR_NO_MORE_ITEMS)
+		{
+			break;
+		}
+
+		if (iError != ERROR_SUCCESS)
+		{
+			return RegError(iError, sService, sError);
+		}
+
+		// the default value of the key has no name
+		if (iType == REG_BINARY && iSize > 0)
+		{
+			Keys.push_back(kutf::Convert<KString>(std::wstring(Name.data(), iSize)));
+		}
+	}
+
+	return 0;
+
+} // ListSystemSecrets
 
 } // end of anonymous namespace
 

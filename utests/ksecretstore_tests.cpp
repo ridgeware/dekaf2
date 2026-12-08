@@ -140,8 +140,8 @@ TEST_CASE("KSecretStore")
 
 		if (!Store.Save("first key", "first value"))
 		{
-			// only root can use the system scope, on Linux it needs systemd-creds,
-			// and Windows has none: nothing to test here
+			// only root, on Windows an elevated process, can use the system scope,
+			// and on Linux it needs systemd-creds: nothing to test here
 			auto iCode = Store.GetLastErrorCode();
 			INFO ( Store.GetLastError() );
 			CHECK ( (iCode == KSecretStore::AccessDenied || iCode == KSecretStore::NoStore) );
@@ -174,9 +174,15 @@ TEST_CASE("KSecretStore")
 		CHECK ( Store.Save("lines", "one\ntwo\n") );
 		CHECK ( Store.Load("lines") == "one\ntwo\n" );
 
+#ifdef DEKAF2_IS_WINDOWS
+		// a key that is too long for the name of a registry value
+		CHECK_FALSE ( Store.Save(KString(20000, 'x'), "value") );
+		CHECK ( Store.GetLastErrorCode() == KSecretStore::InvalidInput );
+#else
 		// a key whose file name would be too long
 		CHECK_FALSE ( Store.Save(KString(300, 'x'), "value") );
 		CHECK ( Store.GetLastErrorCode() == KSecretStore::InvalidInput );
+#endif
 
 		auto Keys = Store.List();
 		CHECK_FALSE ( Store.HasError() );

@@ -218,6 +218,7 @@
 #include <dekaf2/rest/framework/krestserver.h>
 #include <dekaf2/rest/framework/krestsession.h>
 #include <dekaf2/time/scheduler/kron.h>
+#include <dekaf2/time/scheduler/kschedule.h>
 #include <dekaf2/data/sql/krow.h>
 #include <dekaf2/crypto/rsa/krsa.h>
 #include <dekaf2/crypto/rsa/krsacert.h>

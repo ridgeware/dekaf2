@@ -1999,6 +1999,7 @@ set(PUBLIC_HEADERS
 	source/time/duration/kprof.h
 	source/time/duration/ktimer.h
 	source/time/scheduler/kron.h
+	source/time/scheduler/kschedule.h
 	source/time/series/ktimeseries.h
 	source/util/archive/kuntar.h
 	source/util/cli/koptions.h
@@ -2310,6 +2311,7 @@ set (SOURCES
 	source/time/duration/kprof.cpp
 	source/time/duration/ktimer.cpp
 	source/time/scheduler/kron.cpp
+	source/time/scheduler/kschedule.cpp
 	source/util/archive/kuntar.cpp
 	source/util/cli/koptions.cpp
 	source/util/cli/kxterm.cpp

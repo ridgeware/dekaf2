@@ -134,6 +134,16 @@ public:
 		DEKAF2_NODISCARD
 		KUTCTime Next(const KUTCTime& tAfter) const;
 
+#if DEKAF2_HAS_TIMEZONES
+		/// Return the next execution time after tAfter, with the cron expression read as
+		/// wall clock time in the time zone of tAfter. A time that the wall clock skips at
+		/// the start of daylight saving time becomes the moment of the jump. A time that
+		/// the wall clock shows twice at its end is taken once, at the first of the two.
+		/// @return the time in the time zone of tAfter, not ok() if there is none
+		DEKAF2_NODISCARD
+		KLocalTime Next(const KLocalTime& tAfter) const;
+#endif
+
 		/// return a copy of the timers and results
 		DEKAF2_NODISCARD
 		struct Control Control() const;

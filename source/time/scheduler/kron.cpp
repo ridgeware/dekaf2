@@ -284,6 +284,52 @@ KUTCTime Kron::Job::Next(const KUTCTime& tAfter) const
 
 } // Next
 
+#if DEKAF2_HAS_TIMEZONES
+//-----------------------------------------------------------------------------
+KLocalTime Kron::Job::Next(const KLocalTime& tAfter) const
+//-----------------------------------------------------------------------------
+{
+	auto Zone = tAfter.get_time_zone();
+
+	if (!m_ParsedCron)
+	{
+		kDebug(2, "single execution time for job '{}': {}", Name(), kFormTimestamp(m_tOnce));
+		return KLocalTime(m_tOnce, Zone);
+	}
+
+	auto      tUnixAfter = tAfter.to_unix();
+	std::tm   Wall       = tAfter.to_tm();
+	KUnixTime tNext;
+
+	do
+	{
+		// the next match on the calendar fields, which are those of the wall clock in the zone
+		Wall = KCronParser::cron_next(*cxget(m_ParsedCron), Wall);
+
+		if (Wall.tm_mday == 0)
+		{
+			kDebug(2, "no next execution time for job '{}'", Name());
+			return KLocalTime();
+		}
+
+		chrono::local_time<chrono::system_clock::duration> Local(KUTCTime(Wall).to_unix().time_since_epoch());
+
+		// A wall clock time that the zone skips becomes the moment of the jump, and
+		// one that it shows twice becomes the first of the two.
+		tNext = KUnixTime(Zone->to_sys(Local, chrono::choose::earliest));
+	}
+	// The match is not after tAfter only at the end of daylight saving time, when
+	// tAfter is in the second of the two hours and the match in the first.
+	while (tNext <= tUnixAfter);
+
+	KLocalTime Next(tNext, Zone);
+	kDebug(2, "next execution time for job '{}': {}", Name(), Next);
+
+	return Next;
+
+} // Next
+#endif
+
 //-----------------------------------------------------------------------------
 bool Kron::Job::Start()
 //-----------------------------------------------------------------------------

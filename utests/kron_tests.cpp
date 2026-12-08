@@ -467,6 +467,56 @@ TEST_CASE("KRON")
 		CHECK ( Job->Next(After).to_string() == "2026-12-13 03:00:00" );
 	}
 
+#if DEKAF2_HAS_TIMEZONES
+	SECTION("next in a time zone")
+	{
+		// the next time of a job in a zone, asked with a UTC time and returned as wall clock and UTC time
+		auto NextIn = [](KStringView sCron, KStringView sZone, KStringView sAfterUTC) -> KString
+		{
+			auto Job  = Kron::Job::Create("zonetest", kFormat("{} true", sCron), false);
+			auto Next = Job->Next(KLocalTime(KUTCTime(sAfterUTC), sZone));
+
+			if (!Next.ok())
+			{
+				return "none";
+			}
+
+			return kFormat("{} / {}", Next.to_string(), KUTCTime(Next).to_string());
+		};
+
+		// the expression is wall clock time of the zone
+		CHECK ( NextIn("0 3 * * 1,4",   "Europe/Berlin",    "2026-12-06 23:00:00") == "2026-12-07 03:00:00 / 2026-12-07 02:00:00" );
+		CHECK ( NextIn("0 3 * * 1,4",   "Europe/Berlin",    "2026-12-07 02:00:00") == "2026-12-10 03:00:00 / 2026-12-10 02:00:00" );
+		CHECK ( NextIn("0 3 * * 1,4",   "America/New_York", "2026-12-07 02:00:00") == "2026-12-07 03:00:00 / 2026-12-07 08:00:00" );
+		CHECK ( NextIn("0 3 * * 1,4",   "Asia/Kolkata",     "2026-12-07 02:00:00") == "2026-12-10 03:00:00 / 2026-12-09 21:30:00" );
+		CHECK ( NextIn("0 3 * * 1,4",   "UTC",              "2026-12-07 02:00:00") == "2026-12-07 03:00:00 / 2026-12-07 03:00:00" );
+
+		// the offset of the next time counts, not that of the time asked for: summer time in July
+		CHECK ( NextIn("30 6 1 7 *",    "Europe/Berlin",    "2026-12-07 02:00:00") == "2027-07-01 06:30:00 / 2027-07-01 04:30:00" );
+
+		// Berlin, 2027-03-28: the clock jumps from 02:00 to 03:00. A time in the gap becomes the moment of the jump.
+		CHECK ( NextIn("30 2 * * *",    "Europe/Berlin",    "2027-03-27 12:00:00") == "2027-03-28 03:00:00 / 2027-03-28 01:00:00" );
+		CHECK ( NextIn("30 2 * * *",    "Europe/Berlin",    "2027-03-28 01:00:00") == "2027-03-29 02:30:00 / 2027-03-29 00:30:00" );
+		CHECK ( NextIn("0 4 * * *",     "Europe/Berlin",    "2027-03-27 12:00:00") == "2027-03-28 04:00:00 / 2027-03-28 02:00:00" );
+
+		// Berlin, 2027-10-31: the clock goes back from 03:00 to 02:00. A time in the repeated hour is taken once, the first time.
+		CHECK ( NextIn("30 2 * * *",    "Europe/Berlin",    "2027-10-30 12:00:00") == "2027-10-31 02:30:00 / 2027-10-31 00:30:00" );
+		CHECK ( NextIn("30 2 * * *",    "Europe/Berlin",    "2027-10-31 00:30:00") == "2027-11-01 02:30:00 / 2027-11-01 01:30:00" );
+		// asked from the second 02:10
+		CHECK ( NextIn("30 2 * * *",    "Europe/Berlin",    "2027-10-31 01:10:00") == "2027-11-01 02:30:00 / 2027-11-01 01:30:00" );
+		CHECK ( NextIn("0 4 * * *",     "Europe/Berlin",    "2027-10-31 01:10:00") == "2027-10-31 04:00:00 / 2027-10-31 03:00:00" );
+
+		// a day that does not exist
+		CHECK ( NextIn("0 3 30 2 *",    "Europe/Berlin",    "2026-12-07 02:00:00") == "none" );
+
+		// a job with a single execution time
+		Kron::Job Once("once", KUTCTime("2026-12-07 02:00:00").to_unix(), "true");
+		auto Next = Once.Next(KLocalTime(KUTCTime("2026-01-01 00:00:00"), "Europe/Berlin"));
+		CHECK ( Next.to_string() == "2026-12-07 03:00:00" );
+		CHECK ( Next.to_unix()   == KUTCTime("2026-12-07 02:00:00").to_unix() );
+	}
+#endif
+
 	SECTION("cronexpr", "[std]")
 	{
 		check_cron_conv("*/15 * 1-4 * * *");

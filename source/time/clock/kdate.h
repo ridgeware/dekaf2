@@ -315,6 +315,7 @@ using date::get_tzdb;
 using date::get_tzdb_list;
 using date::get_leap_second_info;
 using date::locate_zone;
+using date::choose;
 
 // gcc aliases this, but clang does not and tells that only class templates can be type deduced (this is an alias on a class template)
 // so always declare the template type for the first argument (normally chrono::system_clock::duration) or the build will fail on clang

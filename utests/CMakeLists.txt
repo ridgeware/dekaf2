@@ -152,6 +152,7 @@ set (USOURCES
 	kron_tests.cpp
 	kschedule_tests.cpp
 	kscheduledtask_tests.cpp
+	kkeepawake_tests.cpp
 	krow_tests.cpp
 	krsa_tests.cpp
 	krsacert_tests.cpp

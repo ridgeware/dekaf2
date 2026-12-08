@@ -1973,6 +1973,7 @@ set(PUBLIC_HEADERS
 	source/system/filesystem/kfilewatch.h
 	source/system/os/kgetruntimestack.h
 	source/system/os/kheapmon.h
+	source/system/os/kkeepawake.h
 	source/system/os/kscheduledtask.h
 	source/system/os/ksecretstore.h
 	source/system/os/kservice.h
@@ -2289,6 +2290,7 @@ set (SOURCES
 	source/system/os/bits/kservice_utils.cpp
 	source/system/os/kgetruntimestack.cpp
 	source/system/os/kheapmon.cpp
+	source/system/os/kkeepawake.cpp
 	source/system/os/kscheduledtask.cpp
 	source/system/os/ksecretstore.cpp
 	source/system/os/kservice.cpp
@@ -2570,9 +2572,10 @@ endif()
 
 if (IS_MACOS)
 	# we need the core foundation framework for the locale retrieval on MacOS,
-	# the core services for the file system events of KFileWatch, and Security
-	# for the keychain of KSecretStore
-	set (MACOS_FRAMEWORKS "-framework Foundation" "-framework CoreServices" "-framework Security")
+	# the core services for the file system events of KFileWatch, Security
+	# for the keychain of KSecretStore, and IOKit for the power assertions
+	# of KKeepAwake
+	set (MACOS_FRAMEWORKS "-framework Foundation" "-framework CoreServices" "-framework Security" "-framework IOKit")
 endif()
 
 if (IS_WINDOWS)

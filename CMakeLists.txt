@@ -1972,6 +1972,7 @@ set(PUBLIC_HEADERS
 	source/system/filesystem/kfilewatch.h
 	source/system/os/kgetruntimestack.h
 	source/system/os/kheapmon.h
+	source/system/os/kscheduledtask.h
 	source/system/os/ksecretstore.h
 	source/system/os/kservice.h
 	source/system/os/ksignals.h
@@ -2287,6 +2288,7 @@ set (SOURCES
 	source/system/os/bits/kservice_utils.cpp
 	source/system/os/kgetruntimestack.cpp
 	source/system/os/kheapmon.cpp
+	source/system/os/kscheduledtask.cpp
 	source/system/os/ksecretstore.cpp
 	source/system/os/kservice.cpp
 	source/system/os/ksignals.cpp

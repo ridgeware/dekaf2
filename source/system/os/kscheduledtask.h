@@ -1,0 +1,228 @@
+/*
+//
+// DEKAF(tm): Lighter, Faster, Smarter (tm)
+//
+// Copyright (c) 2026, Ridgeware, Inc.
+//
+// +-------------------------------------------------------------------------+
+// | /\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\|
+// |/+---------------------------------------------------------------------+/|
+// |/|                                                                     |/|
+// |\|  ** THIS NOTICE MUST NOT BE REMOVED FROM THE SOURCE CODE MODULE **  |\|
+// |/|                                                                     |/|
+// |\|   OPEN SOURCE LICENSE                                               |\|
+// |/|                                                                     |/|
+// |\|   Permission is hereby granted, free of charge, to any person       |\|
+// |/|   obtaining a copy of this software and associated                  |/|
+// |\|   documentation files (the "Software"), to deal in the              |\|
+// |/|   Software without restriction, including without limitation        |/|
+// |\|   the rights to use, copy, modify, merge, publish,                  |\|
+// |/|   distribute, sublicense, and/or sell copies of the Software,       |/|
+// |\|   and to permit persons to whom the Software is furnished to        |\|
+// |/|   do so, subject to the following conditions:                       |/|
+// |\|                                                                     |\|
+// |/|   The above copyright notice and this permission notice shall       |/|
+// |\|   be included in all copies or substantial portions of the          |\|
+// |/|   Software.                                                         |/|
+// |\|                                                                     |\|
+// |/|   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY         |/|
+// |\|   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE        |\|
+// |/|   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR           |/|
+// |\|   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS        |\|
+// |/|   OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR          |/|
+// |\|   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR        |\|
+// |/|   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE         |/|
+// |\|   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.            |\|
+// |/|                                                                     |/|
+// |/+---------------------------------------------------------------------+/|
+// |\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/ |
+// +-------------------------------------------------------------------------+
+//
+*/
+
+#pragma once
+
+/// @file kscheduledtask.h
+/// start a program at the times of a schedule, through the scheduler of the operating system
+
+#include <dekaf2/core/init/kdefinitions.h>
+#include <dekaf2/core/errors/kerror.h>
+#include <dekaf2/core/strings/kstring.h>
+#include <dekaf2/core/strings/kstringview.h>
+#include <dekaf2/time/clock/ktime.h>
+#include <dekaf2/time/duration/kduration.h>
+#include <dekaf2/time/scheduler/kschedule.h>
+#include <cstdint>
+#include <vector>
+
+DEKAF2_NAMESPACE_BEGIN
+
+/// @addtogroup system_os
+/// @{
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Registers a program with the scheduler of the operating system, which then
+/// starts it at the times of a KSchedule. No process of the caller has to keep
+/// running for this. On Linux the task is a timer unit of systemd with a
+/// service unit for the program, on macOS a job of launchd. Windows is not
+/// built yet: every call fails there with NotSupported.
+///
+/// The output of a run goes to the journal on Linux. On macOS it goes to the
+/// files label.out and label.err, in ~/Library/Logs for a task of a user and
+/// in /var/log for a task of the system.
+///
+/// A task is installed for the system (the default, only root can do that) or
+/// for the user that calls. A task of a user runs while the user is logged in,
+/// on Linux also without a login if lingering is on for the user. One name
+/// cannot be installed in both. The calls other than Install() find the task
+/// by its name: a caller that is not root finds its own task before one of the
+/// system, which root may have installed later with the same name.
+///
+/// @code
+///     KSchedule Schedule;
+///     Schedule.Daily(KTimeOfDay(chrono::hours(3)));
+///
+///     KScheduledTask::Options Options;
+///     Options.Schedule  = Schedule;
+///     Options.Arguments = { "--report" };
+///
+///     KScheduledTask Task("nightly-report");
+///
+///     if (!Task.Install(Options))
+///     {
+///         kPrintLine("cannot install the task: {}", Task.GetLastError());
+///     }
+/// @endcode
+///
+/// The name of a task is made of ASCII letters, digits, '-', '_' and '.', and
+/// starts with a letter or a digit. On macOS a name without a dot gets the
+/// prefix org.dekaf2. to form the label of the job. A task and a KService
+/// cannot have the same name.
+///
+/// Install() fails for an option that the operating system cannot provide, it
+/// does not ignore it.
+///
+/// Every method clears the last error when it starts. After a failure,
+/// GetLastErrorCode() returns one of ErrorCode and GetLastError() a description.
+class DEKAF2_PUBLIC KScheduledTask : public KErrorBase
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//----------
+public:
+//----------
+
+	/// the kind of an error, as returned by GetLastErrorCode()
+	enum ErrorCode : uint16_t
+	{
+		NotInstalled = 1,  ///< there is no task with this name
+		InvalidInput,      ///< the name or an option is not as described
+		NotSupported,      ///< the operating system cannot provide an option, or has no scheduler that this class uses
+		Conflict,          ///< a service has this name, or the task is installed in the other scope
+		AccessDenied,      ///< the system scope is used without root
+		Failed             ///< any other failure
+	};
+
+	/// what Install() registers
+	struct DEKAF2_PUBLIC Options
+	{
+		/// when to start the program, as wall clock time of the machine
+		KSchedule            Schedule;
+		/// the program to start, with an absolute path - empty for the program that calls
+		KString              sProgram;
+		/// the arguments for the program, one string per argument
+		std::vector<KString> Arguments;
+		/// a description for the listings of the operating system - empty for the name of the task
+		KString              sDescription;
+		/// system scope: the user to run the program as, or "user:group" - empty for root
+		KString              sRunAsUser;
+		/// start at a random time after the due time, at most this much later. Not on macOS.
+		KDuration            RandomDelay;
+		/// install for the user that calls and not for the system
+		bool                 bUserScope    { false };
+		/// Start the program later if the machine was not running at a due time. Several
+		/// missed times are one start. macOS does this after sleep but not after the
+		/// machine was switched off, and cannot switch it off: false fails there.
+		bool                 bCatchUp      { true  };
+		/// wake the machine from sleep for a due time. Not on macOS.
+		bool                 bWakeSystem   { false };
+		/// Linux, user scope: switch on lingering for the user, so that the task also
+		/// runs when the user is not logged in. Install() fails if that is refused.
+		bool                 bEnableLinger { true  };
+	};
+
+	/// what GetStatus() returns
+	struct DEKAF2_PUBLIC Status
+	{
+		/// the start of the last run - not ok() if there was none or if it is not known. Never known on macOS.
+		KUnixTime tLastStart;
+		/// the next start by the schedule - not ok() if it is not known. On macOS computed from the schedule.
+		KUnixTime tNextStart;
+		/// the exit code of the last run that ended, 128 plus the signal for a run that a signal ended, -1 if not known
+		int       iLastExitCode { -1 };
+		/// the program runs right now
+		bool      bIsRunning    { false };
+	};
+
+	//-----------------------------------------------------------------------------
+	/// @param sName the name of the task
+	KScheduledTask(KString sName);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// Register the task, or replace it if it is installed in the same scope.
+	/// On Linux a task that replaces another keeps the last start and the last
+	/// exit code of that one until its own first run.
+	/// @param Opts what to register
+	/// @return true on success. After a failure nothing of the task is left.
+	bool Install(const Options& Opts);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// Remove the task. A run in progress is stopped. On macOS the files with the
+	/// output of the runs go as well.
+	/// @return false if the task is not installed (error code NotInstalled), and on any other failure
+	bool Uninstall();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// @return true if the task is installed, in either scope
+	DEKAF2_NODISCARD
+	bool IsInstalled();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// Start the program now, apart from the schedule. Does not wait for it to end.
+	/// @return false if the task is not installed (error code NotInstalled), and on any other failure
+	bool RunNow();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// @return the state of the task, with nothing known also on a failure - check with HasError()
+	DEKAF2_NODISCARD
+	Status GetStatus();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// @return the name of the task
+	DEKAF2_NODISCARD
+	const KString& GetName() const
+	//-----------------------------------------------------------------------------
+	{
+		return m_sName;
+	}
+
+//----------
+private:
+//----------
+
+	/// sets the error for a name that cannot be used
+	bool CheckName();
+
+	KString m_sName;
+
+}; // KScheduledTask
+
+/// @}
+
+DEKAF2_NAMESPACE_END

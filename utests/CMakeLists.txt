@@ -151,6 +151,7 @@ set (USOURCES
 	kconnectionlimiter_tests.cpp
 	kron_tests.cpp
 	kschedule_tests.cpp
+	kscheduledtask_tests.cpp
 	krow_tests.cpp
 	krsa_tests.cpp
 	krsacert_tests.cpp

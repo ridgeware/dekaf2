@@ -80,7 +80,7 @@
 	#include <cstring>
 #elif defined(DEKAF2_IS_MACOS)
 	#include <dekaf2/core/strings/kstringutils.h>
-	#include <dekaf2/data/xml/kxml.h>
+	#include <dekaf2/data/json/kjson.h>
 	#include <dekaf2/system/filesystem/kfilesystem.h>
 	#include <unistd.h>
 	#include <sys/types.h>
@@ -554,31 +554,28 @@ bool SdNotify(KStringView sMessage)
 void EnableLingerForInvokingUser()
 //-----------------------------------------------------------------------------
 {
-	KString sLinger;
+	switch (EnableLinger())
+	{
+		case Linger::WasEnabled:
+			// repeated -install runs stay quiet
+			break;
 
-	// query first so repeated -install runs stay quiet
-	if (kSystem(kFormat("loginctl show-user {} --property=Linger", kGetUid()), sLinger) == 0
-	    && sLinger.contains("Linger=yes"))
-	{
-		return;
-	}
+		case Linger::Enabled:
+			kPrintLine(stderr,
+			           ":: enabled lingering — the service will run from boot to shutdown,\n"
+			           ":: independent of login sessions. Lingering is a per-user setting\n"
+			           ":: and affects all enabled user services of this account\n"
+			           ":: (revert with `loginctl disable-linger`)");
+			break;
 
-	if (kSystem("loginctl enable-linger") == 0)
-	{
-		kPrintLine(stderr,
-		           ":: enabled lingering — the service will run from boot to shutdown,\n"
-		           ":: independent of login sessions. Lingering is a per-user setting\n"
-		           ":: and affects all enabled user services of this account\n"
-		           ":: (revert with `loginctl disable-linger`)");
-	}
-	else
-	{
-		kPrintLine(stderr,
-		           ":: could not enable lingering — the service will stop when your last\n"
-		           ":: login session ends, and start again at the next login. To let it\n"
-		           ":: run from boot to shutdown instead, run once:\n"
-		           "::   sudo loginctl enable-linger {}",
-		           kGetUsername(kGetUid()));
+		case Linger::Failed:
+			kPrintLine(stderr,
+			           ":: could not enable lingering — the service will stop when your last\n"
+			           ":: login session ends, and start again at the next login. To let it\n"
+			           ":: run from boot to shutdown instead, run once:\n"
+			           "::   sudo loginctl enable-linger {}",
+			           kGetUsername(kGetUid()));
+			break;
 	}
 
 } // EnableLingerForInvokingUser
@@ -662,43 +659,23 @@ KString BuildUnitFile(KStringView sServiceName, const KService::InstallOptions& 
 #ifdef DEKAF2_IS_MACOS
 
 //-----------------------------------------------------------------------------
-/// Append one `<key>K</key><string>V</string>` pair to a plist dict node.
-/// KXML takes care of XML escaping for both the key and the value.
-void AddStringPair(KXMLNode& Dict, KStringView sKey, KStringView sValue)
-//-----------------------------------------------------------------------------
-{
-	Dict.AddNode("key").SetValue(sKey);
-	Dict.AddNode("string").SetValue(sValue);
-
-} // AddStringPair
-
-//-----------------------------------------------------------------------------
 /// Render the contents of the launchd plist for the given install parameters.
-/// The body, the XML declaration and the DOCTYPE are all produced by KXML
-/// (escaping + serialisation handled by the DOM). Only the free-form header
-/// comment is inserted manually, since KXML does not expose a comment-node API.
 KString BuildPlist(KStringView sLabel, const KService::InstallOptions& Opts, bool bUserScope)
 //-----------------------------------------------------------------------------
 {
 	KString sBinary = Opts.sBinaryPath.empty() ? kGetOwnPathname() : Opts.sBinaryPath;
 
-	KXML Xml;
+	KJSON jPlist;
 
-	auto Plist = KXMLNode(Xml).AddNode("plist");
-	Plist.AddAttribute("version", "1.0");
-
-	auto Dict = Plist.AddNode("dict");
-
-	AddStringPair(Dict, "Label", sLabel);
+	jPlist["Label"] = sLabel;
 
 	// ProgramArguments = argv[0..n]. We split Opts.sArguments on runs of
 	// whitespace (bCombineDelimiters=true) because launchd treats each
 	// array entry as one argv element — no shell re-parsing happens, so we
 	// must produce the final argv layout ourselves. Users who need spaces
 	// inside a single argument must quote them (bRespectQuotes=true).
-	Dict.AddNode("key").SetValue("ProgramArguments");
-	auto Args = Dict.AddNode("array");
-	Args.AddNode("string").SetValue(sBinary);
+	KJSON jArguments = KJSON::array();
+	jArguments.push_back(sBinary);
 
 	for (auto sArg : KStringView(Opts.sArguments).Split(
 	                     " \t",                   // delimiters: spaces + tabs
@@ -709,28 +686,23 @@ KString BuildPlist(KStringView sLabel, const KService::InstallOptions& Opts, boo
 	{
 		if (!sArg.empty())
 		{
-			Args.AddNode("string").SetValue(sArg);
+			jArguments.push_back(sArg);
 		}
 	}
 
+	jPlist["ProgramArguments"] = std::move(jArguments);
+
 	// Automatic / Manual / Disabled map to RunAtLoad + KeepAlive combinations.
-	// "true" and "false" are empty elements in plist; KXML serialises empty
-	// nodes as self-closing tags automatically.
 	if (Opts.Mode == KService::StartMode::Automatic)
 	{
-		Dict.AddNode("key").SetValue("RunAtLoad");
-		Dict.AddNode("true");
+		jPlist["RunAtLoad"] = true;
 		// restart on crash (non-zero exit) but not on clean exit
-		Dict.AddNode("key").SetValue("KeepAlive");
-		auto KeepAlive = Dict.AddNode("dict");
-		KeepAlive.AddNode("key").SetValue("SuccessfulExit");
-		KeepAlive.AddNode("false");
+		jPlist["KeepAlive"]["SuccessfulExit"] = false;
 	}
 	else
 	{
 		// Manual or Disabled => do not launch at load, user invokes explicitly
-		Dict.AddNode("key").SetValue("RunAtLoad");
-		Dict.AddNode("false");
+		jPlist["RunAtLoad"] = false;
 	}
 
 	// User / group override (system scope only — user agents already run
@@ -741,12 +713,12 @@ KString BuildPlist(KStringView sLabel, const KService::InstallOptions& Opts, boo
 
 		if (iColon == KString::npos)
 		{
-			AddStringPair(Dict, "UserName", Opts.sRunAsUser);
+			jPlist["UserName"] = Opts.sRunAsUser;
 		}
 		else
 		{
-			AddStringPair(Dict, "UserName",  Opts.sRunAsUser.substr(0, iColon));
-			AddStringPair(Dict, "GroupName", Opts.sRunAsUser.substr(iColon + 1));
+			jPlist["UserName"]  = Opts.sRunAsUser.substr(0, iColon);
+			jPlist["GroupName"] = Opts.sRunAsUser.substr(iColon + 1);
 		}
 	}
 
@@ -755,28 +727,11 @@ KString BuildPlist(KStringView sLabel, const KService::InstallOptions& Opts, boo
 
 	if (!logs.first.empty())
 	{
-		AddStringPair(Dict, "StandardOutPath",   logs.first);
-		AddStringPair(Dict, "StandardErrorPath", logs.second);
+		jPlist["StandardOutPath"]   = logs.first;
+		jPlist["StandardErrorPath"] = logs.second;
 	}
 
-	// prepend the fixed plist boilerplate (XML declaration + DOCTYPE)
-	Xml.AddXMLDeclaration("1.0", "UTF-8", "");
-	Xml.AddDocumentType("plist",
-	                    "-//Apple//DTD PLIST 1.0//EN",
-	                    "http://www.apple.com/DTDs/PropertyList-1.0.dtd");
-
-	KString sOut = Xml.Serialize();
-
-	// inject the free-form header comment right before the root <plist> tag;
-	// this is a string operation because KXML has no public comment-node API
-	constexpr KStringView sRootTag = "<plist ";
-	auto iPos = sOut.find(sRootTag);
-	if (iPos != KString::npos)
-	{
-		sOut.insert(iPos, "<!-- generated by dekaf2 KService — do not edit by hand -->\n");
-	}
-
-	return sOut;
+	return ToPlist(jPlist, "generated by dekaf2 KService — do not edit by hand");
 
 } // BuildPlist
 

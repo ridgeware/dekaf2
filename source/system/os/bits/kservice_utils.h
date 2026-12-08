@@ -53,6 +53,9 @@
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/time/scheduler/kschedule.h>
+#ifdef DEKAF2_IS_MACOS
+	#include <dekaf2/data/json/kjson.h>
+#endif
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -76,8 +79,8 @@ KString QuoteForShell(KStringView sValue);
 
 /// Filesystem path of the systemd unit file for sServiceName under the
 /// requested scope. Returns an empty string for user scope when $HOME cannot
-/// be resolved.
-KString UnitFilePath(KStringView sServiceName, bool bUserScope);
+/// be resolved. sSuffix is the type of the unit.
+KString UnitFilePath(KStringView sServiceName, bool bUserScope, KStringView sSuffix = ".service");
 
 /// Returns the scope of a previously-installed service by probing both the
 /// system and the user unit-file locations. *pUserScope is set to the
@@ -91,6 +94,21 @@ int Systemctl(bool bUserScope, KStringView sArgs);
 /// sOutputOut. Trailing whitespace is stripped so callers can compare against
 /// "active", "inactive", etc.
 int SystemctlCapture(bool bUserScope, KStringView sArgs, KString& sOutputOut);
+
+/// the result of EnableLinger()
+enum class Linger
+{
+	WasEnabled,  ///< lingering was enabled already
+	Enabled,     ///< lingering is enabled now
+	Failed       ///< lingering is not enabled and could not be enabled
+};
+
+/// Enable systemd lingering for the invoking user, so that their user manager,
+/// and with it their units, runs from boot to shutdown instead of only while
+/// the user has a login session. polkit allows this to a user for their own
+/// account by default (org.freedesktop.login1.set-self-linger), a hardened
+/// policy may deny it.
+Linger EnableLinger();
 
 /// The entries of a schedule as calendar expressions of systemd, one per
 /// entry, for the OnCalendar= lines of a timer unit. A timer with several
@@ -126,6 +144,18 @@ int Launchctl(KStringView sArgs);
 /// Run `launchctl <args>` synchronously, capture its stdout. Trailing
 /// whitespace is stripped.
 int LaunchctlCapture(KStringView sArgs, KString& sOutputOut);
+
+/// The text of an XML property list for a JSON value. An object becomes a
+/// dict, an array an array, and a string, an integer, a floating point number
+/// and a boolean the element of that type. A null value is left out, with its
+/// key. sComment becomes a comment in front of the root element.
+KString ToPlist(const KJSON& jPlist, KStringView sComment);
+
+/// The JSON value for the text of an XML property list, the reverse of
+/// ToPlist(). The elements date and data, which JSON does not have, become
+/// strings.
+/// @return null if the text is no property list
+KJSON FromPlist(KStringView sPlist);
 
 /// One dictionary of the StartCalendarInterval of a launchd job. A field that
 /// is not set matches any value.

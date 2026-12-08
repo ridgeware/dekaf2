@@ -55,6 +55,7 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/logging/klog.h>
 #include <dekaf2/core/strings/kutf.h>
+#include <dekaf2/system/os/bits/kcom.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <windows.h>
 #include <commctrl.h>
@@ -79,6 +80,10 @@
 DEKAF2_NAMESPACE_BEGIN
 
 namespace kwebapp {
+
+// scope objects for COM
+using detail::kcom::ComPtr;
+using detail::kcom::ComScope;
 
 namespace {
 
@@ -109,27 +114,6 @@ public:
 
 private:
 	LPWSTR m_sText { nullptr };
-};
-
-//-----------------------------------------------------------------------------
-// a COM pointer, released when the scope ends
-template<typename T>
-class ComPtr
-//-----------------------------------------------------------------------------
-{
-public:
-	ComPtr() = default;
-	explicit ComPtr(T* p) : m_p(p) {}
-	~ComPtr() { if (m_p) m_p->Release(); }
-	ComPtr(const ComPtr&) = delete;
-	ComPtr& operator=(const ComPtr&) = delete;
-	T** operator&()       { return &m_p; }
-	T*  operator->() const { return m_p; }
-	T*  get()        const { return m_p; }
-	operator bool()  const { return m_p != nullptr; }
-
-private:
-	T* m_p { nullptr };
 };
 
 //-----------------------------------------------------------------------------
@@ -513,20 +497,6 @@ bool Attach(void* pWindow)
 } // Attach
 
 //-----------------------------------------------------------------------------
-// COM for the dialogs - webview/webview initialized the apartment already,
-// the second call only has to be balanced
-class ComScope
-//-----------------------------------------------------------------------------
-{
-public:
-	ComScope()  { m_Result = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); }
-	~ComScope() { if (SUCCEEDED(m_Result)) ::CoUninitialize(); }
-
-private:
-	HRESULT m_Result;
-};
-
-//-----------------------------------------------------------------------------
 // the file types of a dialog: one entry with all extensions
 std::wstring FilterSpec(const std::vector<KString>& Extensions)
 //-----------------------------------------------------------------------------
@@ -676,7 +646,9 @@ std::vector<KString> OpenFileDialog(void* pWindow, KStringView sTitle, const std
 {
 	std::vector<KString> Files;
 
-	ComScope Com;
+	// COM for the dialog - webview/webview initialized the apartment already,
+	// the second call only has to be balanced
+	ComScope Com(COINIT_APARTMENTTHREADED);
 	ComPtr<IFileOpenDialog> Dialog;
 
 	if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&Dialog))))
@@ -737,7 +709,8 @@ std::vector<KString> OpenFileDialog(void* pWindow, KStringView sTitle, const std
 KString SaveFileDialog(void* pWindow, KStringView sTitle, KStringView sSuggestedName, const std::vector<KString>& Extensions)
 //-----------------------------------------------------------------------------
 {
-	ComScope Com;
+	// COM for the dialog, as in OpenFileDialog()
+	ComScope Com(COINIT_APARTMENTTHREADED);
 	ComPtr<IFileSaveDialog> Dialog;
 
 	if (FAILED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&Dialog))))

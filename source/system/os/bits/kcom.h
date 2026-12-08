@@ -53,6 +53,9 @@
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/core/strings/kutf.h>
+// windows.h includes the old winsock.h, which clashes with the winsock2.h that
+// other headers of dekaf2 include after this one, unless winsock2.h comes first
+#include <winsock2.h>
 #include <windows.h>
 #include <objbase.h>
 #include <oleauto.h>

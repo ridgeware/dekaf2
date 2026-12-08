@@ -1750,6 +1750,7 @@ set (BITS_HEADERS
 	source/net/udp/bits/kdatagramstreambuf.h
 	source/system/filesystem/bits/kfilesystem.h
 	source/system/filesystem/bits/kfilewatchsystem.h
+	source/system/os/bits/kcom.h
 	source/system/os/bits/kservice_utils.h
 	source/system/process/bits/kbasepipe.h
 	source/system/process/bits/kbaseprocess.h
@@ -2579,9 +2580,10 @@ if (IS_WINDOWS)
 	# iphlpapi for network interface code, advapi32 for the Service Control
 	# Manager APIs used by KService, the logon of KPTY and the Credential
 	# Manager of KSecretStore, userenv for the
-	# profile and environment of the user that KPTY logs on, and psapi for the
-	# performance information of KSystemStats
-	set (WINDOWS_LIBRARIES "dbghelp" "iphlpapi" "advapi32" "userenv" "psapi")
+	# profile and environment of the user that KPTY logs on, psapi for the
+	# performance information of KSystemStats, and ole32, oleaut32 and taskschd
+	# for the Task Scheduler of KScheduledTask
+	set (WINDOWS_LIBRARIES "dbghelp" "iphlpapi" "advapi32" "userenv" "psapi" "ole32" "oleaut32" "taskschd")
 endif()
 
 set(DEKAF2_SOURCE_FILES

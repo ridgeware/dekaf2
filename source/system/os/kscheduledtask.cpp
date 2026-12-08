@@ -43,11 +43,11 @@
 #include <dekaf2/system/os/kscheduledtask.h>
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/types/kctype.h>
+#include <dekaf2/system/os/ksystem.h>
 
 #if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
 	#include <dekaf2/system/os/bits/kservice_utils.h>
 	#include <dekaf2/system/filesystem/kfilesystem.h>
-	#include <dekaf2/system/os/ksystem.h>
 	#include <unistd.h>
 #endif
 
@@ -55,18 +55,20 @@
 	#include <dekaf2/data/json/kjson.h>
 #endif
 
+#ifdef DEKAF2_IS_WINDOWS
+	#include <dekaf2/system/os/bits/kcom.h>
+	#include <dekaf2/system/process/bits/kwindowsprocess.h>
+	#include <taskschd.h>
+	#include <ctime>
+#endif
+
 DEKAF2_NAMESPACE_BEGIN
-
-#if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
-
-// paths, labels and the calls of systemctl and launchctl
-using namespace detail::kservice;
 
 namespace {
 
 //-----------------------------------------------------------------------------
 // true if the text has no control characters, and so fits into one line of a
-// unit file and into a string of a plist
+// unit file, into a string of a plist and into a field of a task of Windows
 bool IsPlainText(KStringView sText)
 //-----------------------------------------------------------------------------
 {
@@ -101,7 +103,15 @@ KString CheckOptions(const KScheduledTask::Options& Opts, KString& sProgram)
 
 	sProgram = Opts.sProgram.empty() ? kGetOwnPathname() : Opts.sProgram;
 
-	if (!sProgram.starts_with("/") || !IsPlainText(sProgram))
+#ifdef DEKAF2_IS_WINDOWS
+	// a path on a drive or on a share
+	auto bIsAbsolute = sProgram.starts_with("\\\\")
+	                || (sProgram.size() > 2 && KASCII::kIsAlpha(sProgram[0]) && sProgram[1] == ':' && (sProgram[2] == '\\' || sProgram[2] == '/'));
+#else
+	auto bIsAbsolute = sProgram.starts_with("/");
+#endif
+
+	if (!bIsAbsolute || !IsPlainText(sProgram))
 	{
 		return kFormat("the program needs an absolute path without control characters: {}", sProgram);
 	}
@@ -126,10 +136,18 @@ KString CheckOptions(const KScheduledTask::Options& Opts, KString& sProgram)
 			return "a task of a user runs as that user";
 		}
 
+#ifdef DEKAF2_IS_WINDOWS
+		// the name of an account can have spaces
+		if (!IsPlainText(Opts.sRunAsUser))
+		{
+			return "the user to run as has a control character";
+		}
+#else
 		if (!IsPlainText(Opts.sRunAsUser) || Opts.sRunAsUser.contains(" "))
 		{
 			return "the user to run as has a space or a control character";
 		}
+#endif
 	}
 
 	if (Opts.RandomDelay < KDuration::zero())
@@ -143,7 +161,12 @@ KString CheckOptions(const KScheduledTask::Options& Opts, KString& sProgram)
 
 } // end of anonymous namespace
 
-#endif // DEKAF2_IS_LINUX || DEKAF2_IS_MACOS
+#if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
+
+// paths, labels and the calls of systemctl and launchctl
+using namespace detail::kservice;
+
+#endif
 
 #ifdef DEKAF2_IS_LINUX
 
@@ -615,6 +638,361 @@ KUnixTime NextStart(const std::vector<CalendarInterval>& Intervals)
 
 #endif // DEKAF2_IS_MACOS
 
+#ifdef DEKAF2_IS_WINDOWS
+
+// scope objects for COM
+using namespace detail::kcom;
+
+namespace {
+
+// The value of the field Source of a task that this class registered. Install()
+// replaces only a task with it, and the other methods find only such a task.
+constexpr KStringView sTaskSource = "dekaf2 KScheduledTask";
+
+// the count of triggers that the Task Scheduler takes for one task
+constexpr std::size_t iMaxTriggers = 48;
+
+//-----------------------------------------------------------------------------
+KString ErrorText(HRESULT hr)
+//-----------------------------------------------------------------------------
+{
+	auto iError = static_cast<uint32_t>(hr);
+
+	return kFormat("{} (0x{:08x})", KWindowsProcess::ErrorText(iError), iError);
+
+} // ErrorText
+
+//-----------------------------------------------------------------------------
+// the kind of error for a call of the Task Scheduler that failed
+KScheduledTask::ErrorCode ErrorCodeOf(HRESULT hr)
+//-----------------------------------------------------------------------------
+{
+	if (hr == E_ACCESSDENIED)
+	{
+		return KScheduledTask::AccessDenied;
+	}
+
+	if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+	{
+		return KScheduledTask::NotInstalled;
+	}
+
+	return KScheduledTask::Failed;
+
+} // ErrorCodeOf
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+// The connection to the Task Scheduler of this machine and its root folder,
+// where the tasks of this class are
+struct Scheduler
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+	Scheduler()
+	{
+		Result = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&Service));
+
+		if (SUCCEEDED(Result))
+		{
+			Result = Service->Connect(ComVariant(), ComVariant(), ComVariant(), ComVariant());
+		}
+
+		if (SUCCEEDED(Result))
+		{
+			Result = Service->GetFolder(ComString("\\"), &Root);
+		}
+	}
+
+	// COM is the first member, as it has to end after the interfaces are released
+	ComScope             Com;
+	ComPtr<ITaskService> Service;
+	ComPtr<ITaskFolder>  Root;
+	HRESULT              Result { E_FAIL };
+
+}; // Scheduler
+
+//-----------------------------------------------------------------------------
+// Looks for the task with a name.
+// @param Task gets the task
+// @param bIsOurs gets true if this class registered the task
+// @param bUserScope gets true if the task runs in the login of a user
+// @return the result of the lookup
+HRESULT FindTask(const Scheduler& scheduler, KStringView sName, ComPtr<IRegisteredTask>& Task, bool& bIsOurs, bool& bUserScope)
+//-----------------------------------------------------------------------------
+{
+	if (FAILED(scheduler.Result))
+	{
+		return scheduler.Result;
+	}
+
+	ComPtr<ITaskDefinition>   Definition;
+	ComPtr<IRegistrationInfo> Info;
+	ComPtr<IPrincipal>        Principal;
+	ComString                 sSource;
+	TASK_LOGON_TYPE           LogonType { TASK_LOGON_NONE };
+	HRESULT                   hr;
+
+	if (FAILED(hr = scheduler.Root->GetTask(ComString(sName), &Task))
+	 || FAILED(hr = Task->get_Definition(&Definition))
+	 || FAILED(hr = Definition->get_RegistrationInfo(&Info))
+	 || FAILED(hr = Info->get_Source(&sSource))
+	 || FAILED(hr = Definition->get_Principal(&Principal))
+	 || FAILED(hr = Principal->get_LogonType(&LogonType)))
+	{
+		return hr;
+	}
+
+	bIsOurs    = sSource.str() == sTaskSource;
+	bUserScope = LogonType == TASK_LOGON_INTERACTIVE_TOKEN;
+
+	return S_OK;
+
+} // FindTask
+
+//-----------------------------------------------------------------------------
+// Looks for the task with a name that this class registered. A task of another
+// origin counts as not found.
+// @param Task gets the task
+// @return the result of the lookup
+HRESULT FindOwnTask(const Scheduler& scheduler, KStringView sName, ComPtr<IRegisteredTask>& Task)
+//-----------------------------------------------------------------------------
+{
+	bool bIsOurs    = false;
+	bool bUserScope = false;
+	auto hr         = FindTask(scheduler, sName, Task, bIsOurs, bUserScope);
+
+	if (SUCCEEDED(hr) && !bIsOurs)
+	{
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	}
+
+	return hr;
+
+} // FindOwnTask
+
+//-----------------------------------------------------------------------------
+// the description of a lookup that failed
+KString LookupErrorText(KStringView sName, HRESULT hr)
+//-----------------------------------------------------------------------------
+{
+	if (ErrorCodeOf(hr) == KScheduledTask::NotInstalled)
+	{
+		return kFormat("the task '{}' is not installed", sName);
+	}
+
+	return kFormat("the Task Scheduler does not show the task '{}': {}", sName, ErrorText(hr));
+
+} // LookupErrorText
+
+//-----------------------------------------------------------------------------
+// Adds one trigger per entry of the schedule
+HRESULT AddTriggers(const ComPtr<ITaskDefinition>& Definition, const KSchedule& Schedule, KDuration RandomDelay)
+//-----------------------------------------------------------------------------
+{
+	ComPtr<ITriggerCollection> Triggers;
+	HRESULT                    hr;
+
+	if (FAILED(hr = Definition->get_Triggers(&Triggers)))
+	{
+		return hr;
+	}
+
+	auto      iDelaySeconds = RandomDelay.seconds().count();
+	ComString sDelay(kFormat("PT{}S", iDelaySeconds));
+
+	for (const auto& entry : Schedule.Entries())
+	{
+		ComPtr<ITrigger> Trigger;
+
+		switch (entry.kind)
+		{
+			case KSchedule::Kind::Daily:
+			case KSchedule::Kind::EveryHours:
+			{
+				ComPtr<IDailyTrigger> Daily;
+
+				if (FAILED(hr = Triggers->Create(TASK_TRIGGER_DAILY, &Trigger))
+				 || FAILED(hr = Trigger->QueryInterface(IID_PPV_ARGS(&Daily)))
+				 || FAILED(hr = Daily->put_DaysInterval(1))
+				 || (iDelaySeconds > 0 && FAILED(hr = Daily->put_RandomDelay(sDelay))))
+				{
+					return hr;
+				}
+				break;
+			}
+
+			case KSchedule::Kind::Weekly:
+			{
+				ComPtr<IWeeklyTrigger> Weekly;
+				unsigned               iDays = 0;
+
+				// a bit per day, the lowest for Sunday
+				for (auto Weekday : entry.Weekdays)
+				{
+					iDays |= 1u << Weekday.c_encoding();
+				}
+
+				if (FAILED(hr = Triggers->Create(TASK_TRIGGER_WEEKLY, &Trigger))
+				 || FAILED(hr = Trigger->QueryInterface(IID_PPV_ARGS(&Weekly)))
+				 || FAILED(hr = Weekly->put_WeeksInterval(1))
+				 || FAILED(hr = Weekly->put_DaysOfWeek(static_cast<short>(iDays)))
+				 || (iDelaySeconds > 0 && FAILED(hr = Weekly->put_RandomDelay(sDelay))))
+				{
+					return hr;
+				}
+				break;
+			}
+
+			case KSchedule::Kind::Monthly:
+			{
+				ComPtr<IMonthlyTrigger> Monthly;
+				long                    iDays = 0;
+
+				// a bit per day, the lowest for the first of the month
+				for (auto iDay : entry.Days)
+				{
+					iDays |= 1L << (iDay - 1);
+				}
+
+				// all twelve months
+				if (FAILED(hr = Triggers->Create(TASK_TRIGGER_MONTHLY, &Trigger))
+				 || FAILED(hr = Trigger->QueryInterface(IID_PPV_ARGS(&Monthly)))
+				 || FAILED(hr = Monthly->put_MonthsOfYear(0xfff))
+				 || FAILED(hr = Monthly->put_DaysOfMonth(iDays))
+				 || (iDelaySeconds > 0 && FAILED(hr = Monthly->put_RandomDelay(sDelay))))
+				{
+					return hr;
+				}
+				break;
+			}
+		}
+
+		auto bEveryHours = entry.kind == KSchedule::Kind::EveryHours;
+
+		// The first start of the trigger: any day in the past, at the time of day
+		// of the entry. A time without a zone is the local time of the machine.
+		// The hours of an entry for every N hours count from midnight.
+		ComString sStart(kFormat("2026-01-01T{:02}:{:02}:00",
+		                         bEveryHours ? 0 : entry.Time.hours().count(),
+		                         entry.Time.minutes().count()));
+
+		if (FAILED(hr = Trigger->put_StartBoundary(sStart)))
+		{
+			return hr;
+		}
+
+		if (bEveryHours)
+		{
+			// the trigger of the day starts the task again every N hours, for one day
+			ComPtr<IRepetitionPattern> Repetition;
+
+			if (FAILED(hr = Trigger->get_Repetition(&Repetition))
+			 || FAILED(hr = Repetition->put_Interval(ComString(kFormat("PT{}H", entry.iHours))))
+			 || FAILED(hr = Repetition->put_Duration(ComString("P1D"))))
+			{
+				return hr;
+			}
+		}
+	}
+
+	return S_OK;
+
+} // AddTriggers
+
+//-----------------------------------------------------------------------------
+// Registers the task, or replaces the one with the same name
+HRESULT RegisterTask(const Scheduler& scheduler, KStringView sName, const KScheduledTask::Options& Opts, const KString& sProgram)
+//-----------------------------------------------------------------------------
+{
+	// A task of a user runs in the login of the caller. A task of the system
+	// runs as the system account, or as a user without a stored password (S4U).
+	auto       LogonType = TASK_LOGON_INTERACTIVE_TOKEN;
+	ComVariant User;
+
+	if (!Opts.bUserScope)
+	{
+		LogonType = Opts.sRunAsUser.empty() ? TASK_LOGON_SERVICE_ACCOUNT : TASK_LOGON_S4U;
+		User      = Opts.sRunAsUser.empty() ? KStringView("SYSTEM") : KStringView(Opts.sRunAsUser);
+	}
+
+	ComPtr<ITaskDefinition>   Definition;
+	ComPtr<IRegistrationInfo> Info;
+	ComPtr<IPrincipal>        Principal;
+	ComPtr<ITaskSettings>     Settings;
+	ComPtr<IActionCollection> Actions;
+	ComPtr<IAction>           Action;
+	ComPtr<IExecAction>       Exec;
+	ComPtr<IRegisteredTask>   Registered;
+	HRESULT                   hr;
+
+	if (FAILED(hr = scheduler.Service->NewTask(0, &Definition))
+	 || FAILED(hr = Definition->get_RegistrationInfo(&Info))
+	 || FAILED(hr = Info->put_Source(ComString(sTaskSource)))
+	 || FAILED(hr = Info->put_Description(ComString(Opts.sDescription.empty() ? sName : KStringView(Opts.sDescription))))
+	 || FAILED(hr = Definition->get_Principal(&Principal))
+	 || FAILED(hr = Principal->put_LogonType(LogonType))
+	 || FAILED(hr = Definition->get_Settings(&Settings))
+	 || FAILED(hr = Settings->put_StartWhenAvailable(Opts.bCatchUp ? VARIANT_TRUE : VARIANT_FALSE))
+	 || FAILED(hr = Settings->put_WakeToRun(Opts.bWakeSystem ? VARIANT_TRUE : VARIANT_FALSE))
+	 // the defaults of the Task Scheduler do not start a task on battery, and end a run after three days
+	 || FAILED(hr = Settings->put_DisallowStartIfOnBatteries(VARIANT_FALSE))
+	 || FAILED(hr = Settings->put_StopIfGoingOnBatteries(VARIANT_FALSE))
+	 || FAILED(hr = Settings->put_ExecutionTimeLimit(ComString("PT0S")))
+	 || FAILED(hr = AddTriggers(Definition, Opts.Schedule, Opts.RandomDelay))
+	 || FAILED(hr = Definition->get_Actions(&Actions))
+	 || FAILED(hr = Actions->Create(TASK_ACTION_EXEC, &Action))
+	 || FAILED(hr = Action->QueryInterface(IID_PPV_ARGS(&Exec)))
+	 // quotes for a path with spaces, and the arguments as the program gets them in its argv
+	 || FAILED(hr = Exec->put_Path(ComString(KWindowsProcess::CommandLine({ sProgram }))))
+	 || FAILED(hr = Exec->put_Arguments(ComString(KWindowsProcess::CommandLine(Opts.Arguments)))))
+	{
+		return hr;
+	}
+
+	return scheduler.Root->RegisterTaskDefinition(ComString(sName),
+	                                              Definition.get(),
+	                                              TASK_CREATE_OR_UPDATE,
+	                                              User,
+	                                              ComVariant(),
+	                                              LogonType,
+	                                              ComVariant(""),
+	                                              &Registered);
+
+} // RegisterTask
+
+//-----------------------------------------------------------------------------
+// Converts a time of the Task Scheduler, which is local time.
+// @return the time, not ok() for the dates that stand for no time (the zero
+// date, and a day of 1999 for a task that has not run)
+KUnixTime ToUnixTime(DATE Date)
+//-----------------------------------------------------------------------------
+{
+	SYSTEMTIME Local;
+	SYSTEMTIME UTC;
+
+	if (!::VariantTimeToSystemTime(Date, &Local)
+	 || Local.wYear < 2000
+	 || !::TzSpecificLocalTimeToSystemTime(nullptr, &Local, &UTC))
+	{
+		return KUnixTime();
+	}
+
+	std::tm tm {};
+
+	tm.tm_year = UTC.wYear  - 1900;
+	tm.tm_mon  = UTC.wMonth - 1;
+	tm.tm_mday = UTC.wDay;
+	tm.tm_hour = UTC.wHour;
+	tm.tm_min  = UTC.wMinute;
+	tm.tm_sec  = UTC.wSecond;
+
+	return KUnixTime::from_tm(tm);
+
+} // ToUnixTime
+
+} // end of anonymous namespace
+
+#endif // DEKAF2_IS_WINDOWS
+
 //-----------------------------------------------------------------------------
 KScheduledTask::KScheduledTask(KString sName)
 //-----------------------------------------------------------------------------
@@ -659,8 +1037,6 @@ bool KScheduledTask::Install(const Options& Opts)
 		return false;
 	}
 
-#if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
-
 	KString sProgram;
 	auto    sReason = CheckOptions(Opts, sProgram);
 
@@ -670,6 +1046,8 @@ bool KScheduledTask::Install(const Options& Opts)
 	}
 
 	auto bUserScope = Opts.bUserScope;
+
+#if defined(DEKAF2_IS_LINUX) || defined(DEKAF2_IS_MACOS)
 
 	if (!bUserScope && ::geteuid() != 0)
 	{
@@ -838,8 +1216,58 @@ bool KScheduledTask::Install(const Options& Opts)
 
 #else // DEKAF2_IS_WINDOWS
 
-	(void)Opts;
-	return SetError("KScheduledTask is not built for Windows yet", NotSupported);
+	if (Opts.Schedule.Entries().size() > iMaxTriggers)
+	{
+		return SetError(kFormat("the Task Scheduler takes a schedule with up to {} entries", iMaxTriggers), NotSupported);
+	}
+
+	Scheduler scheduler;
+	bool      bReplaces = false;
+
+	{
+		ComPtr<IRegisteredTask> Installed;
+		bool                    bIsOurs           = false;
+		bool                    bInstalledForUser = false;
+		auto                    hr                = FindTask(scheduler, m_sName, Installed, bIsOurs, bInstalledForUser);
+
+		if (SUCCEEDED(hr))
+		{
+			if (!bIsOurs)
+			{
+				return SetError(kFormat("the Task Scheduler has a task with the name '{}' that this class has not registered", m_sName), Conflict);
+			}
+
+			if (bInstalledForUser != bUserScope)
+			{
+				return SetError(kFormat("the task '{}' is installed for the {}, uninstall it first", m_sName, bInstalledForUser ? "user" : "system"), Conflict);
+			}
+
+			bReplaces = true;
+		}
+		else if (ErrorCodeOf(hr) != NotInstalled)
+		{
+			return SetError(LookupErrorText(m_sName, hr), ErrorCodeOf(hr));
+		}
+	}
+
+	auto hr = RegisterTask(scheduler, m_sName, Opts, sProgram);
+
+	if (FAILED(hr))
+	{
+		if (bReplaces)
+		{
+			scheduler.Root->DeleteTask(ComString(m_sName), 0);
+		}
+
+		if (hr == E_ACCESSDENIED && !bUserScope)
+		{
+			return SetError("only an elevated process can install a task for the system", AccessDenied);
+		}
+
+		return SetError(kFormat("the Task Scheduler does not take the task '{}': {}", m_sName, ErrorText(hr)), hr == E_ACCESSDENIED ? AccessDenied : Failed);
+	}
+
+	return true;
 
 #endif
 
@@ -918,7 +1346,26 @@ bool KScheduledTask::Uninstall()
 
 #else // DEKAF2_IS_WINDOWS
 
-	return SetError("KScheduledTask is not built for Windows yet", NotSupported);
+	Scheduler               scheduler;
+	ComPtr<IRegisteredTask> Task;
+	auto                    hr = FindOwnTask(scheduler, m_sName, Task);
+
+	if (FAILED(hr))
+	{
+		return SetError(LookupErrorText(m_sName, hr), ErrorCodeOf(hr));
+	}
+
+	// ends a run in progress, which would go on without its task
+	Task->Stop(0);
+
+	hr = scheduler.Root->DeleteTask(ComString(m_sName), 0);
+
+	if (FAILED(hr))
+	{
+		return SetError(kFormat("the Task Scheduler does not remove the task '{}': {}", m_sName, ErrorText(hr)), hr == E_ACCESSDENIED ? AccessDenied : Failed);
+	}
+
+	return true;
 
 #endif
 
@@ -949,7 +1396,16 @@ bool KScheduledTask::IsInstalled()
 
 #else // DEKAF2_IS_WINDOWS
 
-	return SetError("KScheduledTask is not built for Windows yet", NotSupported);
+	Scheduler               scheduler;
+	ComPtr<IRegisteredTask> Task;
+	auto                    hr = FindOwnTask(scheduler, m_sName, Task);
+
+	if (FAILED(hr) && ErrorCodeOf(hr) != NotInstalled)
+	{
+		return SetError(LookupErrorText(m_sName, hr), ErrorCodeOf(hr));
+	}
+
+	return SUCCEEDED(hr);
 
 #endif
 
@@ -1005,7 +1461,24 @@ bool KScheduledTask::RunNow()
 
 #else // DEKAF2_IS_WINDOWS
 
-	return SetError("KScheduledTask is not built for Windows yet", NotSupported);
+	Scheduler               scheduler;
+	ComPtr<IRegisteredTask> Task;
+	ComPtr<IRunningTask>    Run;
+	auto                    hr = FindOwnTask(scheduler, m_sName, Task);
+
+	if (FAILED(hr))
+	{
+		return SetError(LookupErrorText(m_sName, hr), ErrorCodeOf(hr));
+	}
+
+	hr = Task->Run(ComVariant(), &Run);
+
+	if (FAILED(hr))
+	{
+		return SetError(kFormat("the Task Scheduler does not start the task '{}': {}", m_sName, ErrorText(hr)), hr == E_ACCESSDENIED ? AccessDenied : Failed);
+	}
+
+	return true;
 
 #endif
 
@@ -1116,7 +1589,41 @@ KScheduledTask::Status KScheduledTask::GetStatus()
 
 #else // DEKAF2_IS_WINDOWS
 
-	SetError("KScheduledTask is not built for Windows yet", NotSupported);
+	Scheduler               scheduler;
+	ComPtr<IRegisteredTask> Task;
+	auto                    hr = FindOwnTask(scheduler, m_sName, Task);
+
+	if (FAILED(hr))
+	{
+		SetError(LookupErrorText(m_sName, hr), ErrorCodeOf(hr));
+		return status;
+	}
+
+	TASK_STATE State   { TASK_STATE_UNKNOWN };
+	DATE       Last    { 0 };
+	DATE       Next    { 0 };
+	LONG       iResult { 0 };
+
+	if (FAILED(hr = Task->get_State(&State))
+	 || FAILED(hr = Task->get_LastRunTime(&Last))
+	 || FAILED(hr = Task->get_NextRunTime(&Next))
+	 || FAILED(hr = Task->get_LastTaskResult(&iResult)))
+	{
+		SetError(kFormat("the Task Scheduler does not show the state of the task '{}': {}", m_sName, ErrorText(hr)), Failed);
+		return status;
+	}
+
+	status.bIsRunning = State == TASK_STATE_RUNNING;
+	status.tLastStart = ToUnixTime(Last);
+	status.tNextStart = ToUnixTime(Next);
+
+	// the result is the exit code of the program, and one of two codes of the
+	// Task Scheduler as long as no run has ended
+	if (iResult != SCHED_S_TASK_HAS_NOT_RUN && iResult != SCHED_S_TASK_RUNNING)
+	{
+		status.iLastExitCode = iResult;
+	}
+
 	return status;
 
 #endif

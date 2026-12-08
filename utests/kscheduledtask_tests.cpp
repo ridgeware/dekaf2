@@ -18,7 +18,12 @@ KScheduledTask::Options GoodOptions()
 	KScheduledTask::Options Options;
 
 	Options.Schedule.Daily(KTimeOfDay(chrono::hours(3)));
+#ifdef DEKAF2_IS_WINDOWS
+	Options.sProgram      = kGetEnv("ComSpec");
+	Options.Arguments     = { "/c", "exit 0" };
+#else
 	Options.sProgram      = "/usr/bin/true";
+#endif
 	Options.bUserScope    = true;
 	Options.bEnableLinger = false;
 
@@ -35,19 +40,6 @@ KString UniqueName()
 
 TEST_CASE("KScheduledTask")
 {
-#ifdef DEKAF2_IS_WINDOWS
-
-	SECTION("not built for Windows yet")
-	{
-		KScheduledTask Task(UniqueName());
-
-		CHECK_FALSE ( Task.Install(GoodOptions()) );
-		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
-		CHECK_FALSE ( Task.IsInstalled() );
-	}
-
-#else
-
 	SECTION("names that cannot be used")
 	{
 		for (KStringView sName : { "", "-task", ".task", "two words", "a/b", "../task", "täglich", "task\n" })
@@ -114,6 +106,7 @@ TEST_CASE("KScheduledTask")
 		Options.RandomDelay = -chrono::seconds(1);
 		CHECK ( Refused(Options) == KScheduledTask::InvalidInput );
 
+#ifndef DEKAF2_IS_WINDOWS
 		if (kGetUid() != 0)
 		{
 			// the system scope is for root
@@ -121,6 +114,19 @@ TEST_CASE("KScheduledTask")
 			Options.bUserScope = false;
 			CHECK ( Refused(Options) == KScheduledTask::AccessDenied );
 		}
+#endif
+
+#ifdef DEKAF2_IS_WINDOWS
+		// more entries than a task of the Task Scheduler takes triggers
+		Options = GoodOptions();
+
+		for (int iMinute = 1; iMinute <= 48; ++iMinute)
+		{
+			Options.Schedule.Daily(KTimeOfDay(chrono::minutes(iMinute)));
+		}
+
+		CHECK ( Refused(Options) == KScheduledTask::NotSupported );
+#endif
 
 #ifdef DEKAF2_IS_MACOS
 		// what launchd cannot do
@@ -168,8 +174,8 @@ TEST_CASE("KScheduledTask")
 	SECTION("install, run and remove")
 	{
 		// This registers a task with the scheduler of the machine, for the system
-		// when run by root and for the user otherwise, and waits for runs of it.
-		// It only runs when asked for.
+		// when run by root (on Windows by an elevated process) and for the user
+		// otherwise, and waits for runs of it. It only runs when asked for.
 		if (kGetEnv("DEKAF2_TEST_SCHEDULED_TASK").empty())
 		{
 			return;
@@ -199,10 +205,25 @@ TEST_CASE("KScheduledTask")
 		};
 
 		auto Options = GoodOptions();
-		Options.bUserScope   = kGetUid() != 0;
 		Options.sDescription = "dekaf2 unit test, 100% harmless";
 
+#ifdef DEKAF2_IS_WINDOWS
+		// the Task Scheduler tells if the process is elevated
+		Options.bUserScope = false;
+
 		auto bInstalled = Task.Install(Options);
+
+		if (!bInstalled && Task.GetLastErrorCode() == KScheduledTask::AccessDenied)
+		{
+			CHECK_FALSE ( Task.IsInstalled() );
+			Options.bUserScope = true;
+			bInstalled = Task.Install(Options);
+		}
+#else
+		Options.bUserScope = kGetUid() != 0;
+
+		auto bInstalled = Task.Install(Options);
+#endif
 		INFO ( Task.GetLastError() );
 		REQUIRE ( bInstalled );
 		CHECK ( Task.IsInstalled() );
@@ -212,7 +233,7 @@ TEST_CASE("KScheduledTask")
 		CHECK_FALSE ( Task.HasError() );
 		CHECK ( Status.iLastExitCode == -1 );
 		CHECK_FALSE ( Status.bIsRunning );
-#if DEKAF2_HAS_TIMEZONES
+#if DEKAF2_HAS_TIMEZONES || !defined(DEKAF2_IS_MACOS)
 		// daily: the next start is within a day, with an hour to spare for a change of daylight saving time
 		CHECK ( Status.tNextStart.ok() );
 		CHECK ( Status.tNextStart > tNow );
@@ -222,7 +243,7 @@ TEST_CASE("KScheduledTask")
 		CHECK ( Task.RunNow() );
 		Status = WaitForExit(0);
 		CHECK ( Status.iLastExitCode == 0 );
-#ifdef DEKAF2_IS_LINUX
+#ifndef DEKAF2_IS_MACOS
 		CHECK ( Status.tLastStart.ok() );
 		CHECK ( Status.tLastStart >= tNow - chrono::seconds(2) );
 #endif
@@ -231,15 +252,19 @@ TEST_CASE("KScheduledTask")
 		// whose arguments have all that needs quoting
 		Options.Schedule.clear();
 		Options.Schedule.Monthly({ 1 }, KTimeOfDay(chrono::hours(4)));
+#ifdef DEKAF2_IS_WINDOWS
+		Options.Arguments = { "/c", "exit 3" };
+#else
 		Options.sProgram  = "/bin/sh";
 		Options.Arguments = { "-c", "test \"$1\" = 'a b' && test \"$2\" = '50% $HOME \\ \"q\"' && exit 3; exit 4", "sh", "a b", "50% $HOME \\ \"q\"" };
+#endif
 
 		bInstalled = Task.Install(Options);
 		INFO ( Task.GetLastError() );
 		REQUIRE ( bInstalled );
 
 		Status = Task.GetStatus();
-#if DEKAF2_HAS_TIMEZONES
+#if DEKAF2_HAS_TIMEZONES || !defined(DEKAF2_IS_MACOS)
 		// monthly: the next start is not within a day, unless the first of the month is tomorrow
 		CHECK ( Status.tNextStart.ok() );
 		CHECK ( Status.tNextStart > tNow );
@@ -255,6 +280,4 @@ TEST_CASE("KScheduledTask")
 		CHECK_FALSE ( Task.Uninstall() );
 		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotInstalled );
 	}
-
-#endif // not DEKAF2_IS_WINDOWS
 }

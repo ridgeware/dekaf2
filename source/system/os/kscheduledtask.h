@@ -64,19 +64,22 @@ DEKAF2_NAMESPACE_BEGIN
 /// Registers a program with the scheduler of the operating system, which then
 /// starts it at the times of a KSchedule. No process of the caller has to keep
 /// running for this. On Linux the task is a timer unit of systemd with a
-/// service unit for the program, on macOS a job of launchd. Windows is not
-/// built yet: every call fails there with NotSupported.
+/// service unit for the program, on macOS a job of launchd, on Windows a task
+/// in the root folder of the Task Scheduler.
 ///
 /// The output of a run goes to the journal on Linux. On macOS it goes to the
 /// files label.out and label.err, in ~/Library/Logs for a task of a user and
-/// in /var/log for a task of the system.
+/// in /var/log for a task of the system. Windows does not keep it.
 ///
-/// A task is installed for the system (the default, only root can do that) or
-/// for the user that calls. A task of a user runs while the user is logged in,
-/// on Linux also without a login if lingering is on for the user. One name
-/// cannot be installed in both. The calls other than Install() find the task
-/// by its name: a caller that is not root finds its own task before one of the
-/// system, which root may have installed later with the same name.
+/// A task is installed for the system (the default, only root can do that, on
+/// Windows an elevated process) or for the user that calls. A task of a user
+/// runs while the user is logged in, on Linux also without a login if
+/// lingering is on for the user. One name cannot be installed in both. The
+/// calls other than Install() find the task by its name: a caller that is not
+/// root finds its own task before one of the system, which root may have
+/// installed later with the same name. On Windows the tasks of the system and
+/// of all users share their names, also with the tasks of other origin: this
+/// class does not replace, change or show a task that it has not installed.
 ///
 /// @code
 ///     KSchedule Schedule;
@@ -118,15 +121,15 @@ public:
 		NotInstalled = 1,  ///< there is no task with this name
 		InvalidInput,      ///< the name or an option is not as described
 		NotSupported,      ///< the operating system cannot provide an option, or has no scheduler that this class uses
-		Conflict,          ///< a service has this name, or the task is installed in the other scope
-		AccessDenied,      ///< the system scope is used without root
+		Conflict,          ///< a service or a task of other origin has this name, or the task is installed in the other scope
+		AccessDenied,      ///< the system scope is used without root, on Windows without elevation
 		Failed             ///< any other failure
 	};
 
 	/// what Install() registers
 	struct DEKAF2_PUBLIC Options
 	{
-		/// when to start the program, as wall clock time of the machine
+		/// when to start the program, as wall clock time of the machine. On Windows up to 48 entries.
 		KSchedule            Schedule;
 		/// the program to start, with an absolute path - empty for the program that calls
 		KString              sProgram;
@@ -134,7 +137,9 @@ public:
 		std::vector<KString> Arguments;
 		/// a description for the listings of the operating system - empty for the name of the task
 		KString              sDescription;
-		/// system scope: the user to run the program as, or "user:group" - empty for root
+		/// System scope: the user to run the program as, on Linux and macOS also "user:group" -
+		/// empty for root, on Windows for the system account. Windows runs the program for a
+		/// user without a password of that user, which leaves it without access to the network.
 		KString              sRunAsUser;
 		/// start at a random time after the due time, at most this much later. Not on macOS.
 		KDuration            RandomDelay;
@@ -158,7 +163,9 @@ public:
 		KUnixTime tLastStart;
 		/// the next start by the schedule - not ok() if it is not known. On macOS computed from the schedule.
 		KUnixTime tNextStart;
-		/// the exit code of the last run that ended, 128 plus the signal for a run that a signal ended, -1 if not known
+		/// The exit code of the last run that ended, 128 plus the signal for a run that a signal
+		/// ended, -1 if not known. On Windows the result that the Task Scheduler has for the run:
+		/// the exit code, or an error code of its own if it could not start the program.
 		int       iLastExitCode { -1 };
 		/// the program runs right now
 		bool      bIsRunning    { false };

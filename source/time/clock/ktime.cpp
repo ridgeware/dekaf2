@@ -820,7 +820,7 @@ bool AddDigit(char ch, uint32_t iMax, Value& iValue)
 } // end of anonymous namespace
 
 //-----------------------------------------------------------------------------
-detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView sFormat, KStringView sTimestamp)
+detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView sFormat, KStringView sTimestamp, raw_time tm)
 //-----------------------------------------------------------------------------
 {
 	static constexpr raw_time Invalid{};
@@ -837,7 +837,6 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 
 	KString  sMonthName;
 	KString  sTimezoneName;
-	raw_time tm               {   };
 	uint8_t  iTimezoneHours   { 0 };
 	uint8_t  iTimezoneMinutes { 0 };
 	uint8_t  iTimezonePos     { 0 };
@@ -1088,6 +1087,42 @@ detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView s
 	return tm;
 
 } // kParse
+
+//-----------------------------------------------------------------------------
+bool detail::KParsedTimestamp::ParseTimeOfDay(KStringView sFormat, KStringView sTime, KTimeOfDay& Time)
+//-----------------------------------------------------------------------------
+{
+	// Parse() fails for a date that does not exist, so the time gets one. Parse()
+	// adds a digit to the value that is there: with these values any digit for a
+	// day, a month or a year in the string exceeds its limit, and the parse fails.
+	raw_time tm {};
+	tm.day   = 12;
+	tm.month = 12;
+	tm.year  = 2000;
+
+	tm = Parse(sFormat, sTime, tm);
+
+	// a time of day has no leap second
+	if (!tm.is_valid || tm.second > 59)
+	{
+		return false;
+	}
+
+	Time = KTimeOfDay
+	{
+		chrono::hours(tm.hour),
+		chrono::minutes(tm.minute),
+		chrono::seconds(tm.second),
+#if DEKAF2_HAS_NANOSECONDS_SYS_CLOCK
+		chrono::nanoseconds(tm.subseconds)
+#else
+		chrono::microseconds(tm.subseconds / 1000)
+#endif
+	};
+
+	return true;
+
+} // ParseTimeOfDay
 
 //-----------------------------------------------------------------------------
 detail::KParsedTimestamp::raw_time detail::KParsedTimestamp::Parse(KStringView sTimestamp)

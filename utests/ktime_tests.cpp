@@ -1628,4 +1628,79 @@ TEST_CASE("KTime") {
 			CHECK ( s == "" );
 		}
 	}
+
+	SECTION("kParseTimeOfDay")
+	{
+		auto Parse = [](KStringView sFormat, KStringView sTime) -> KString
+		{
+			KTimeOfDay Time(chrono::hours(1));
+
+			if (!kParseTimeOfDay(sFormat, sTime, Time))
+			{
+				// a failed parse leaves the time as it is
+				return (Time == KTimeOfDay(chrono::hours(1))) ? "fail" : "changed";
+			}
+
+			return Time.to_string();
+		};
+
+		CHECK ( Parse("hh:mm",       "21:00"      ) == "21:00:00" );
+		CHECK ( Parse("hh:mm",       "00:00"      ) == "00:00:00" );
+		CHECK ( Parse("hh:mm",       "23:59"      ) == "23:59:00" );
+		CHECK ( Parse("hh:mm:ss",    "03:07:09"   ) == "03:07:09" );
+		CHECK ( Parse("hhmm",        "0730"       ) == "07:30:00" );
+		CHECK ( Parse("hh?mm",       "07.30"      ) == "07:30:00" );
+		CHECK ( Parse("hh:mm aa",    "09:15 pm"   ) == "21:15:00" );
+		CHECK ( Parse("hh:mm aa",    "09:15 AM"   ) == "09:15:00" );
+		CHECK ( Parse("hh:mm aa",    "12:05 am"   ) == "00:05:00" );
+		CHECK ( Parse("hh:mm aa",    "12:05 pm"   ) == "12:05:00" );
+
+		KTimeOfDay Time;
+		CHECK ( kParseTimeOfDay("hh:mm:ss.SSS", "03:07:09.250", Time) );
+		CHECK ( Time.hours()      == chrono::hours(3)   );
+		CHECK ( Time.minutes()    == chrono::minutes(7) );
+		CHECK ( Time.seconds()    == chrono::seconds(9) );
+		CHECK ( Time.subseconds() == chrono::milliseconds(250) );
+
+		// the string does not match the format
+		CHECK ( Parse("hh:mm",       "21:00:00"   ) == "fail" );
+		CHECK ( Parse("hh:mm",       "21.00"      ) == "fail" );
+		CHECK ( Parse("hh:mm",       "9:00"       ) == "fail" );
+		CHECK ( Parse("hh:mm",       " 21:00"     ) == "fail" );
+		CHECK ( Parse("hh:mm",       "21:00 "     ) == "fail" );
+		CHECK ( Parse("hh:mm",       "ab:cd"      ) == "fail" );
+		CHECK ( Parse("hh:mm",       ""           ) == "fail" );
+		CHECK ( Parse("",            "21:00"      ) == "fail" );
+
+		// no time of day
+		CHECK ( Parse("hh:mm",       "24:00"      ) == "fail" );
+		CHECK ( Parse("hh:mm",       "12:60"      ) == "fail" );
+		CHECK ( Parse("hh:mm:ss",    "12:00:61"   ) == "fail" );
+		// a time of day has no leap second
+		CHECK ( Parse("hh:mm:ss",    "12:00:60"   ) == "fail" );
+		CHECK ( Parse("hh:mm:ss",    "23:59:60"   ) == "fail" );
+
+		// a format with digits for a date fails, and leaves the time as it was
+		CHECK ( Parse("YYYY-MM-DD hh:mm",    "2026-12-08 21:07"   ) == "fail" );
+		CHECK ( Parse("YYYY-MM-DD hh:mm",    "2000-01-01 21:07"   ) == "fail" );
+		CHECK ( Parse("hh:mm DD.MM.YYYY",    "21:07 08.12.2026"   ) == "fail" );
+		CHECK ( Parse("hh:mm:ss YYYY",       "21:07:09 2026"      ) == "fail" );
+		CHECK ( Parse("YY hh:mm",            "26 21:07"           ) == "fail" );
+		CHECK ( Parse("DD hh:mm",            "08 21:07"           ) == "fail" );
+		CHECK ( Parse("DD hh:mm",            "31 21:07"           ) == "fail" );
+		CHECK ( Parse("MM hh:mm",            "12 21:07"           ) == "fail" );
+		CHECK ( Parse("hh:mm MM",            "21:07 02"           ) == "fail" );
+		// also with one digit, for any digit
+		for (char chDigit = '0'; chDigit <= '9'; ++chDigit)
+		{
+			INFO ( chDigit );
+			CHECK ( Parse("D hh:mm",    kFormat("{} 21:07", chDigit)    ) == "fail" );
+			CHECK ( Parse("DD hh:mm",   kFormat(" {} 21:07", chDigit)   ) == "fail" );
+			CHECK ( Parse("M hh:mm",    kFormat("{} 21:07", chDigit)    ) == "fail" );
+			CHECK ( Parse("Y hh:mm",    kFormat("{} 21:07", chDigit)    ) == "fail" );
+			CHECK ( Parse("hh:mm:ss D", kFormat("21:07:09 {}", chDigit) ) == "fail" );
+		}
+
+		CHECK ( Parse("hh D mm M ss",        "21 8 07 2 09"       ) == "fail" );
+	}
 }

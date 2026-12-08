@@ -1212,12 +1212,17 @@ public:
 
 	using base::base;
 
+	// parses a time of day alone, see kParseTimeOfDay()
+	DEKAF2_NODISCARD
+	static bool ParseTimeOfDay(KStringView sFormat, KStringView sTime, KTimeOfDay& Time);
+
 //--------
 private:
 //--------
 
 	static raw_time Parse(KStringView sTimestamp);
-	static raw_time Parse(KStringView sFormat, KStringView sTimestamp);
+	// tm holds the values for the parts that the format does not have
+	static raw_time Parse(KStringView sFormat, KStringView sTimestamp, raw_time tm = raw_time{});
 
 }; // KParsedTimestamp
 
@@ -1598,6 +1603,21 @@ inline                  KLocalTime kParseLocalTimestamp (KStringView sTimestamp,
 	return detail::KParsedTimestamp(sTimestamp, timezone);
 }
 #endif
+
+/// Parse a time of day that matches a format string built from h m s, and a S ?
+/// aa = am/pm, case insensitive
+/// SSS = subseconds, any number of digits - digits after the ninth (nanoseconds) are dropped
+/// ? = any character matches
+/// example: "hh:mm" for "21:00"
+/// @param sFormat the parse format string, without the letters of kParseTimestamp() for date and time zone. A format with digits for a date fails.
+/// @param sTime the string to parse
+/// @param Time receives the time of day, and is left as it is on failure
+/// @return false if the string does not match the format, or is no time of day
+DEKAF2_NODISCARD
+inline bool kParseTimeOfDay (KStringView sFormat, KStringView sTime, KTimeOfDay& Time)
+{
+	return detail::KParsedTimestamp::ParseTimeOfDay(sFormat, sTime, Time);
+}
 
 /// Parse a HTTP time stamp - only accepts GMT timezone
 /// @param sTime time stamp to parse

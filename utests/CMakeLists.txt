@@ -158,6 +158,7 @@ set (USOURCES
 	krsasign_tests.cpp
 	kserversentevent_tests.cpp
 	kserversenteventserver_tests.cpp
+	kservice_utils_tests.cpp
 	ksharedmemory_tests.cpp
 	ksecretstore_tests.cpp
 	ksession_tests.cpp

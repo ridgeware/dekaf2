@@ -48,6 +48,9 @@
 	#include <dekaf2/system/filesystem/kfilesystem.h>
 	#include <dekaf2/system/os/ksystem.h>
 #endif
+#ifdef DEKAF2_IS_LINUX
+	#include <dekaf2/time/clock/ktime.h>
+#endif
 
 DEKAF2_NAMESPACE_BEGIN
 
@@ -155,6 +158,78 @@ int SystemctlCapture(bool bUserScope, KStringView sArgs, KString& sOutputOut)
 
 } // SystemctlCapture
 
+//-----------------------------------------------------------------------------
+std::vector<KString> ToOnCalendar(const KSchedule& Schedule)
+//-----------------------------------------------------------------------------
+{
+	std::vector<KString> OnCalendar;
+	OnCalendar.reserve(Schedule.Entries().size());
+
+	for (const auto& entry : Schedule.Entries())
+	{
+		auto iMinute = entry.Time.minutes().count();
+		auto iHour   = entry.Time.hours().count();
+
+		switch (entry.kind)
+		{
+			case KSchedule::Kind::Daily:
+				OnCalendar.push_back(kFormat("*-*-* {:02}:{:02}:00", iHour, iMinute));
+				break;
+
+			case KSchedule::Kind::Weekly:
+			{
+				KString sWeekdays;
+
+				for (auto Weekday : entry.Weekdays)
+				{
+					if (!sWeekdays.empty())
+					{
+						sWeekdays += ',';
+					}
+
+					// systemd takes the abbreviated English names
+					sWeekdays += kGetDayName(Weekday, true);
+				}
+
+				OnCalendar.push_back(kFormat("{} *-*-* {:02}:{:02}:00", sWeekdays, iHour, iMinute));
+				break;
+			}
+
+			case KSchedule::Kind::Monthly:
+			{
+				KString sDays;
+
+				for (auto iDay : entry.Days)
+				{
+					if (!sDays.empty())
+					{
+						sDays += ',';
+					}
+
+					sDays += kFormat("{:02}", iDay);
+				}
+
+				OnCalendar.push_back(kFormat("*-*-{} {:02}:{:02}:00", sDays, iHour, iMinute));
+				break;
+			}
+
+			case KSchedule::Kind::EveryHours:
+				if (entry.iHours == 1)
+				{
+					OnCalendar.push_back(kFormat("*-*-* *:{:02}:00", iMinute));
+				}
+				else
+				{
+					OnCalendar.push_back(kFormat("*-*-* 00/{}:{:02}:00", entry.iHours, iMinute));
+				}
+				break;
+		}
+	}
+
+	return OnCalendar;
+
+} // ToOnCalendar
+
 #endif // DEKAF2_IS_LINUX
 
 #ifdef DEKAF2_IS_MACOS
@@ -251,6 +326,62 @@ int LaunchctlCapture(KStringView sArgs, KString& sOutputOut)
 	return iExit;
 
 } // LaunchctlCapture
+
+//-----------------------------------------------------------------------------
+std::vector<CalendarInterval> ToCalendarIntervals(const KSchedule& Schedule)
+//-----------------------------------------------------------------------------
+{
+	std::vector<CalendarInterval> Intervals;
+
+	for (const auto& entry : Schedule.Entries())
+	{
+		CalendarInterval Interval;
+		Interval.iMinute = static_cast<int8_t>(entry.Time.minutes().count());
+		Interval.iHour   = static_cast<int8_t>(entry.Time.hours().count());
+
+		switch (entry.kind)
+		{
+			case KSchedule::Kind::Daily:
+				Intervals.push_back(Interval);
+				break;
+
+			case KSchedule::Kind::Weekly:
+				for (auto Weekday : entry.Weekdays)
+				{
+					Interval.iWeekday = static_cast<int8_t>(Weekday.c_encoding());
+					Intervals.push_back(Interval);
+				}
+				break;
+
+			case KSchedule::Kind::Monthly:
+				for (auto iDay : entry.Days)
+				{
+					Interval.iDay = static_cast<int8_t>(iDay);
+					Intervals.push_back(Interval);
+				}
+				break;
+
+			case KSchedule::Kind::EveryHours:
+				if (entry.iHours == 1)
+				{
+					Interval.iHour = CalendarInterval::Any;
+					Intervals.push_back(Interval);
+				}
+				else
+				{
+					for (uint8_t iHour = 0; iHour < 24; iHour += entry.iHours)
+					{
+						Interval.iHour = static_cast<int8_t>(iHour);
+						Intervals.push_back(Interval);
+					}
+				}
+				break;
+		}
+	}
+
+	return Intervals;
+
+} // ToCalendarIntervals
 
 #endif // DEKAF2_IS_MACOS
 

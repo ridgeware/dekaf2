@@ -46,12 +46,16 @@
 /// What KService shares with other classes that register a program with the
 /// service manager of the operating system: the paths of unit and plist files,
 /// the launchd label, the detection of the scope of an installation, and the
-/// calls of systemctl and launchctl. Windows needs none of this.
+/// calls of systemctl and launchctl, and the form of a KSchedule that systemd
+/// and launchd take. Windows needs none of this.
 
 #include <dekaf2/core/init/kdefinitions.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
+#include <dekaf2/time/scheduler/kschedule.h>
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 DEKAF2_NAMESPACE_BEGIN
 
@@ -88,6 +92,11 @@ int Systemctl(bool bUserScope, KStringView sArgs);
 /// "active", "inactive", etc.
 int SystemctlCapture(bool bUserScope, KStringView sArgs, KString& sOutputOut);
 
+/// The entries of a schedule as calendar expressions of systemd, one per
+/// entry, for the OnCalendar= lines of a timer unit. A timer with several
+/// lines is due when any of them is.
+std::vector<KString> ToOnCalendar(const KSchedule& Schedule);
+
 #endif // DEKAF2_IS_LINUX
 
 #ifdef DEKAF2_IS_MACOS
@@ -117,6 +126,24 @@ int Launchctl(KStringView sArgs);
 /// Run `launchctl <args>` synchronously, capture its stdout. Trailing
 /// whitespace is stripped.
 int LaunchctlCapture(KStringView sArgs, KString& sOutputOut);
+
+/// One dictionary of the StartCalendarInterval of a launchd job. A field that
+/// is not set matches any value.
+struct CalendarInterval
+{
+	/// the value of a field that is not set
+	enum : int8_t { Any = -1 };
+
+	int8_t iMinute  { Any };  ///< 0 to 59
+	int8_t iHour    { Any };  ///< 0 to 23
+	int8_t iDay     { Any };  ///< day of the month, 1 to 31
+	int8_t iWeekday { Any };  ///< 0 is Sunday
+};
+
+/// The entries of a schedule as the dictionaries of a StartCalendarInterval.
+/// launchd has no lists and no steps in a field, so an entry becomes one
+/// dictionary per day of the week, per day of the month, or per hour.
+std::vector<CalendarInterval> ToCalendarIntervals(const KSchedule& Schedule);
 
 #endif // DEKAF2_IS_MACOS
 

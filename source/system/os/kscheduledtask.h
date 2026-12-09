@@ -250,6 +250,18 @@ public:
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
+	/// The tasks of this class in one scope, by their names. On Linux and macOS
+	/// these are the tasks whose files have the comment that this class writes
+	/// into them, also if they got to their place in another way than through
+	/// Install(). A task of other origin is not listed.
+	/// @param sPrefix only the tasks whose names start with this - empty for all
+	/// @param bUserScope the tasks of the user that calls, and not those of the system
+	/// @return the names, sorted. Empty also if the scheduler cannot be asked.
+	DEKAF2_NODISCARD
+	static std::vector<KString> List(KStringView sPrefix = KStringView(), bool bUserScope = false);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
 	/// Start the program now, apart from the schedule. Does not wait for it to end.
 	/// @return false if the task is not installed (error code NotInstalled), and on any other failure
 	bool RunNow();

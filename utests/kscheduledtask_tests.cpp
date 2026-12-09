@@ -8,6 +8,7 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#include <algorithm>
 
 using namespace dekaf2;
 
@@ -36,6 +37,39 @@ KString UniqueName()
 {
 	return kFormat("dekaf2-utests-{}-{}", kGetPid(), KUnixTime::now().to_time_t());
 }
+
+bool Contains(const std::vector<KString>& Names, KStringView sName)
+{
+	return std::find(Names.begin(), Names.end(), sName) != Names.end();
+}
+
+#ifndef DEKAF2_IS_WINDOWS
+// sets a variable of the environment, and puts its old value back at the end of the scope
+struct ScopedEnv
+{
+	ScopedEnv(KStringViewZ sName, KStringViewZ sValue)
+	: m_sName(sName)
+	, m_sOldValue(kGetEnv(sName))
+	{
+		kSetEnv(m_sName, sValue);
+	}
+
+	~ScopedEnv()
+	{
+		if (m_sOldValue.empty())
+		{
+			kUnsetEnv(m_sName);
+		}
+		else
+		{
+			kSetEnv(m_sName, m_sOldValue);
+		}
+	}
+
+	KString m_sName;
+	KString m_sOldValue;
+};
+#endif
 
 } // end of anonymous namespace
 
@@ -181,6 +215,11 @@ TEST_CASE("KScheduledTask")
 		CHECK_FALSE ( Task.IsInstalledAs(GoodOptions()) );
 		CHECK_FALSE ( Task.HasError() );
 #endif
+
+		CHECK_FALSE ( Contains(KScheduledTask::List(KStringView(), true ), Task.GetName()) );
+		CHECK_FALSE ( Contains(KScheduledTask::List(KStringView(), false), Task.GetName()) );
+		CHECK ( KScheduledTask::List(Task.GetName(), true ).empty() );
+		CHECK ( KScheduledTask::List(Task.GetName(), false).empty() );
 	}
 
 	SECTION("the files of a task")
@@ -326,6 +365,57 @@ TEST_CASE("KScheduledTask")
 #endif
 	}
 
+#ifndef DEKAF2_IS_WINDOWS
+	SECTION("files in the directory of the scheduler")
+	{
+		// the directory with the tasks of the user is one of this test, for as long as it runs
+		auto sName = UniqueName();
+		auto sRoot = kFormat("{}/{}", kGetTemp(), sName);
+#ifdef DEKAF2_IS_LINUX
+		ScopedEnv Env("XDG_CONFIG_HOME", sRoot);
+		auto sScheduler = kFormat("{}/systemd/user", sRoot);
+#else
+		ScopedEnv Env("HOME", sRoot);
+		auto sScheduler = kFormat("{}/Library/LaunchAgents", sRoot);
+#endif
+		auto sElsewhere = kFormat("{}/elsewhere", sRoot);
+
+		KScheduledTask Copied(kFormat("{}-copied", sName));
+		KScheduledTask Linked(kFormat("{}-linked", sName));
+
+		REQUIRE ( Copied.Export(GoodOptions(), sScheduler) );
+		REQUIRE ( Linked.Export(GoodOptions(), sElsewhere) );
+
+		// links into the directory, as systemctl link makes them
+		for (const auto& File : Linked.GetFiles(GoodOptions()))
+		{
+			CHECK ( kCreateSymlink(kFormat("{}/{}", sElsewhere, File.sName), kFormat("{}/{}", sScheduler, File.sName)) );
+		}
+
+		std::vector<KString> Both { Copied.GetName(), Linked.GetName() };
+
+		CHECK ( Copied.IsInstalled() );
+		CHECK ( Linked.IsInstalled() );
+		CHECK ( KScheduledTask::List(sName, true) == Both );
+		CHECK ( KScheduledTask::List(Linked.GetName(), true) == std::vector<KString>{ Linked.GetName() } );
+		CHECK ( KScheduledTask::List(sName, false).empty() );
+
+		// a file without the comment of this class is a task of other origin
+		auto Other = Copied.GetFiles(GoodOptions()).back();
+		Other.sName.Replace("-copied", "-other");
+		Other.sContents.Replace("KScheduledTask", "somebody else");
+		CHECK ( kWriteFile(kFormat("{}/{}", sScheduler, Other.sName), Other.sContents) );
+		CHECK ( KScheduledTask::List(sName, true) == Both );
+
+		// a link without its file is no task
+		CHECK ( kRemoveDir(sElsewhere) );
+		CHECK_FALSE ( Linked.IsInstalled() );
+		CHECK ( KScheduledTask::List(sName, true) == std::vector<KString>{ Copied.GetName() } );
+
+		CHECK ( kRemoveDir(sRoot) );
+	}
+#endif
+
 	SECTION("install, run and remove")
 	{
 		// This registers a task with the scheduler of the machine, for the system
@@ -382,6 +472,13 @@ TEST_CASE("KScheduledTask")
 		INFO ( Task.GetLastError() );
 		REQUIRE ( bInstalled );
 		CHECK ( Task.IsInstalled() );
+
+		// listed in its scope alone, with and without a prefix
+		CHECK ( Contains(KScheduledTask::List(KStringView()      ,  Options.bUserScope), Task.GetName()) );
+		CHECK ( Contains(KScheduledTask::List("dekaf2-utests-"   ,  Options.bUserScope), Task.GetName()) );
+		CHECK ( KScheduledTask::List(Task.GetName(),  Options.bUserScope) == std::vector<KString>{ Task.GetName() } );
+		CHECK ( KScheduledTask::List(Task.GetName(), !Options.bUserScope).empty() );
+		CHECK ( KScheduledTask::List(kFormat("{}x", Task.GetName()), Options.bUserScope).empty() );
 
 #ifndef DEKAF2_IS_WINDOWS
 		{
@@ -454,5 +551,6 @@ TEST_CASE("KScheduledTask")
 		CHECK_FALSE ( Task.IsInstalled() );
 		CHECK_FALSE ( Task.Uninstall() );
 		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotInstalled );
+		CHECK ( KScheduledTask::List(Task.GetName(), Options.bUserScope).empty() );
 	}
 }

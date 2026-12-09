@@ -49,6 +49,7 @@
 #include <dekaf2/core/errors/kerror.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
+#include <dekaf2/core/strings/bits/kstringviewz.h>
 #include <dekaf2/time/clock/ktime.h>
 #include <dekaf2/time/duration/kduration.h>
 #include <dekaf2/time/scheduler/kschedule.h>
@@ -105,6 +106,13 @@ DEKAF2_NAMESPACE_BEGIN
 /// Install() fails for an option that the operating system cannot provide, it
 /// does not ignore it.
 ///
+/// For a machine whose scheduler the caller cannot reach, as the host of a
+/// container, GetFiles() and Export() hand out the files of a task without
+/// registering it. On Linux these are the service and the timer unit, on macOS
+/// the plist of the job. Put into the directory of the scheduler and switched
+/// on with its tools, they are a task that this class finds like one that
+/// Install() registered. Not on Windows.
+///
 /// Every method clears the last error when it starts. After a failure,
 /// GetLastErrorCode() returns one of ErrorCode and GetLastError() a description.
 class DEKAF2_PUBLIC KScheduledTask : public KErrorBase
@@ -156,6 +164,15 @@ public:
 		bool                 bEnableLinger { true  };
 	};
 
+	/// one of the files of a task, as GetFiles() returns them
+	struct DEKAF2_PUBLIC File
+	{
+		/// the name of the file, without a directory
+		KString sName;
+		/// what is in the file
+		KString sContents;
+	};
+
 	/// what GetStatus() returns
 	struct DEKAF2_PUBLIC Status
 	{
@@ -196,6 +213,27 @@ public:
 	/// @return true if the task is installed, in either scope
 	DEKAF2_NODISCARD
 	bool IsInstalled();
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// The files that Install() would write for the scheduler, without writing or
+	/// registering anything, and without a need for root: on Linux the units
+	/// name.service and name.timer, on macOS the plist of the job. The scope of
+	/// Opts makes no difference for the units. For the plist it decides where the
+	/// output of the job goes, in paths of this machine.
+	/// @param Opts what to register
+	/// @return the files, empty on a failure. On Windows always empty (error code NotSupported).
+	DEKAF2_NODISCARD
+	std::vector<File> GetFiles(const Options& Opts);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
+	/// Write the files of GetFiles() into a directory, and register nothing. The
+	/// directory is created if it is missing, and a file that is there is replaced.
+	/// @param Opts what to register
+	/// @param sDirectory where the files go
+	/// @return true on success. After a failure none of the files is left.
+	bool Export(const Options& Opts, KStringViewZ sDirectory);
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------

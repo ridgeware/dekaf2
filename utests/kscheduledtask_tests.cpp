@@ -7,6 +7,7 @@
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/system/os/ksystem.h>
+#include <dekaf2/system/filesystem/kfilesystem.h>
 
 using namespace dekaf2;
 
@@ -58,6 +59,9 @@ TEST_CASE("KScheduledTask")
 			CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
 
 			CHECK_FALSE ( Task.RunNow() );
+			CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
+
+			CHECK ( Task.GetFiles(GoodOptions()).empty() );
 			CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
 		}
 
@@ -169,6 +173,145 @@ TEST_CASE("KScheduledTask")
 		// the next call clears the error
 		CHECK_FALSE ( Task.IsInstalled() );
 		CHECK_FALSE ( Task.HasError() );
+	}
+
+	SECTION("the files of a task")
+	{
+		auto sName = UniqueName();
+		KScheduledTask Task(sName);
+
+		auto Options = GoodOptions();
+		Options.sDescription = "dekaf2 unit test, 100% harmless";
+		Options.Arguments    = { "a b", "50% $HOME" };
+
+#ifdef DEKAF2_IS_WINDOWS
+
+		CHECK ( Task.GetFiles(Options).empty() );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
+
+		CHECK_FALSE ( Task.Export(Options, kGetTemp()) );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
+
+#else
+
+		auto Files = Task.GetFiles(Options);
+		INFO ( Task.GetLastError() );
+		CHECK_FALSE ( Task.HasError() );
+
+#ifdef DEKAF2_IS_LINUX
+		REQUIRE ( Files.size() == 2 );
+		CHECK ( Files[0].sName == kFormat("{}.service", sName) );
+		CHECK ( Files[1].sName == kFormat("{}.timer"  , sName) );
+		CHECK ( Files[0].sContents.contains("ExecStart=\"/usr/bin/true\" \"a b\" \"50%% $$HOME\"\n") );
+		CHECK ( Files[0].sContents.contains("Description=dekaf2 unit test, 100%% harmless\n") );
+		CHECK ( Files[1].sContents.contains("OnCalendar=*-*-* 03:00:00\n") );
+		CHECK ( Files[1].sContents.contains("Persistent=true\n") );
+
+		// the files of the system are the same, and they do not need root
+		Options.bUserScope = false;
+		auto SystemFiles = Task.GetFiles(Options);
+		REQUIRE ( SystemFiles.size() == 2 );
+		CHECK ( SystemFiles[0].sContents == Files[0].sContents );
+		CHECK ( SystemFiles[1].sContents == Files[1].sContents );
+
+		Options.sRunAsUser = "nobody:nogroup";
+		SystemFiles = Task.GetFiles(Options);
+		REQUIRE ( SystemFiles.size() == 2 );
+		CHECK ( SystemFiles[0].sContents.contains("User=nobody\nGroup=nogroup\n") );
+		Options.sRunAsUser.clear();
+		Options.bUserScope = true;
+#else
+		REQUIRE ( Files.size() == 1 );
+		CHECK ( Files[0].sName == kFormat("org.dekaf2.{}.plist", sName) );
+		CHECK ( Files[0].sContents.contains(kFormat("<string>org.dekaf2.{}</string>", sName)) );
+		CHECK ( Files[0].sContents.contains("<string>/usr/bin/true</string>") );
+		CHECK ( Files[0].sContents.contains("<string>50% $HOME</string>") );
+		CHECK ( Files[0].sContents.contains("StartCalendarInterval") );
+
+		// the plist of the system does not need root, and runs as the user that is asked for
+		Options.bUserScope = false;
+		Options.sRunAsUser = "nobody";
+		auto SystemFiles = Task.GetFiles(Options);
+		REQUIRE ( SystemFiles.size() == 1 );
+		CHECK ( SystemFiles[0].sName == Files[0].sName );
+		CHECK ( SystemFiles[0].sContents.contains("<key>UserName</key>") );
+		Options.sRunAsUser.clear();
+		Options.bUserScope = true;
+
+		// what launchd cannot do
+		auto NotForLaunchd = Options;
+		NotForLaunchd.bWakeSystem = true;
+		CHECK ( Task.GetFiles(NotForLaunchd).empty() );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
+#endif
+
+		// options that cannot be used
+		auto BadOptions = Options;
+		BadOptions.Schedule.clear();
+		CHECK ( Task.GetFiles(BadOptions).empty() );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
+
+		// into a directory that is not there yet
+		auto sDirectory = kFormat("{}/{}/export", kGetTemp(), sName);
+
+		CHECK_FALSE ( Task.Export(BadOptions, sDirectory) );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
+		CHECK_FALSE ( kDirExists(sDirectory) );
+
+		auto bExported = Task.Export(Options, sDirectory);
+		INFO ( Task.GetLastError() );
+		REQUIRE ( bExported );
+
+		for (const auto& File : Files)
+		{
+			INFO ( File.sName );
+			KString sWritten;
+			CHECK ( kReadTextFile(kFormat("{}/{}", sDirectory, File.sName), sWritten) );
+			CHECK ( sWritten == File.sContents );
+		}
+
+		// a second export replaces the files
+		Options.Schedule.clear();
+		Options.Schedule.Weekly({ chrono::Sunday }, KTimeOfDay(chrono::hours(4)));
+		CHECK ( Task.Export(Options, sDirectory) );
+
+		auto NewFiles = Task.GetFiles(Options);
+		REQUIRE ( NewFiles.size() == Files.size() );
+
+		for (std::size_t iFile = 0; iFile < NewFiles.size(); ++iFile)
+		{
+			KString sWritten;
+			CHECK ( NewFiles[iFile].sName == Files[iFile].sName );
+			CHECK ( kReadTextFile(kFormat("{}/{}", sDirectory, NewFiles[iFile].sName), sWritten) );
+			CHECK ( sWritten == NewFiles[iFile].sContents );
+		}
+
+		CHECK ( NewFiles.back().sContents != Files.back().sContents );
+
+		// nothing of this is registered
+		CHECK_FALSE ( Task.IsInstalled() );
+		CHECK_FALSE ( Task.HasError() );
+
+		// a file is no directory to export into
+		auto sFile = kFormat("{}/{}", sDirectory, NewFiles.front().sName);
+		CHECK_FALSE ( Task.Export(Options, sFile) );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::Failed );
+
+		// an export that fails leaves none of the files, also not one of the export before
+		CHECK ( kRemoveFile(sFile) );
+		CHECK ( kCreateDir(sFile) );
+		CHECK_FALSE ( Task.Export(Options, sDirectory) );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::Failed );
+
+		for (const auto& File : NewFiles)
+		{
+			INFO ( File.sName );
+			CHECK_FALSE ( kFileExists(kFormat("{}/{}", sDirectory, File.sName)) );
+		}
+
+		CHECK ( kRemoveDir(kFormat("{}/{}", kGetTemp(), sName)) );
+
+#endif
 	}
 
 	SECTION("install, run and remove")

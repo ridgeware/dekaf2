@@ -63,6 +63,9 @@ TEST_CASE("KScheduledTask")
 
 			CHECK ( Task.GetFiles(GoodOptions()).empty() );
 			CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
+
+			CHECK_FALSE ( Task.IsInstalledAs(GoodOptions()) );
+			CHECK ( Task.GetLastErrorCode() == KScheduledTask::InvalidInput );
 		}
 
 		CHECK ( KScheduledTask("Task_1.nightly-report").GetName() == "Task_1.nightly-report" );
@@ -173,6 +176,11 @@ TEST_CASE("KScheduledTask")
 		// the next call clears the error
 		CHECK_FALSE ( Task.IsInstalled() );
 		CHECK_FALSE ( Task.HasError() );
+
+#ifndef DEKAF2_IS_WINDOWS
+		CHECK_FALSE ( Task.IsInstalledAs(GoodOptions()) );
+		CHECK_FALSE ( Task.HasError() );
+#endif
 	}
 
 	SECTION("the files of a task")
@@ -190,6 +198,9 @@ TEST_CASE("KScheduledTask")
 		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
 
 		CHECK_FALSE ( Task.Export(Options, kGetTemp()) );
+		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
+
+		CHECK_FALSE ( Task.IsInstalledAs(Options) );
 		CHECK ( Task.GetLastErrorCode() == KScheduledTask::NotSupported );
 
 #else
@@ -290,6 +301,7 @@ TEST_CASE("KScheduledTask")
 
 		// nothing of this is registered
 		CHECK_FALSE ( Task.IsInstalled() );
+		CHECK_FALSE ( Task.IsInstalledAs(Options) );
 		CHECK_FALSE ( Task.HasError() );
 
 		// a file is no directory to export into
@@ -371,6 +383,22 @@ TEST_CASE("KScheduledTask")
 		REQUIRE ( bInstalled );
 		CHECK ( Task.IsInstalled() );
 
+#ifndef DEKAF2_IS_WINDOWS
+		{
+			CHECK ( Task.IsInstalledAs(Options) );
+			CHECK_FALSE ( Task.HasError() );
+
+			auto Other = Options;
+			Other.Arguments = { "other" };
+			CHECK_FALSE ( Task.IsInstalledAs(Other) );
+			CHECK_FALSE ( Task.HasError() );
+
+			Other = Options;
+			Other.bUserScope = !Options.bUserScope;
+			CHECK_FALSE ( Task.IsInstalledAs(Other) );
+		}
+#endif
+
 		auto tNow   = KUnixTime::now();
 		auto Status = Task.GetStatus();
 		CHECK_FALSE ( Task.HasError() );
@@ -417,6 +445,10 @@ TEST_CASE("KScheduledTask")
 		CHECK ( Task.RunNow() );
 		Status = WaitForExit(3);
 		CHECK ( Status.iLastExitCode == 3 );
+
+#ifndef DEKAF2_IS_WINDOWS
+		CHECK ( Task.IsInstalledAs(Options) );
+#endif
 
 		CHECK ( Task.Uninstall() );
 		CHECK_FALSE ( Task.IsInstalled() );

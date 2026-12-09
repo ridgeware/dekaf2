@@ -192,6 +192,35 @@ KString WriteFiles(const std::vector<KScheduledTask::File>& Files, KStringView s
 // paths, labels and the calls of systemctl and launchctl
 using namespace detail::kservice;
 
+namespace {
+
+//-----------------------------------------------------------------------------
+// true if all of the files are in a directory, with the same contents
+bool FilesAreIn(const std::vector<KScheduledTask::File>& Files, KStringView sDirectory)
+//-----------------------------------------------------------------------------
+{
+	if (sDirectory.empty())
+	{
+		return false;
+	}
+
+	for (const auto& File : Files)
+	{
+		auto    sPath = kFormat("{}/{}", sDirectory, File.sName);
+		KString sInstalled;
+
+		if (!kFileExists(sPath) || !kReadTextFile(sPath, sInstalled) || sInstalled != File.sContents)
+		{
+			return false;
+		}
+	}
+
+	return true;
+
+} // FilesAreIn
+
+} // end of anonymous namespace
+
 #endif
 
 #ifdef DEKAF2_IS_LINUX
@@ -1555,6 +1584,52 @@ bool KScheduledTask::Export(const Options& Opts, KStringViewZ sDirectory)
 	return true;
 
 } // Export
+
+//-----------------------------------------------------------------------------
+bool KScheduledTask::IsInstalledAs(const Options& Opts)
+//-----------------------------------------------------------------------------
+{
+	// clears the error, and sets it for options that cannot be installed
+	auto Files = GetFiles(Opts);
+
+	if (Files.empty())
+	{
+		return false;
+	}
+
+#ifdef DEKAF2_IS_LINUX
+
+	if (!FilesAreIn(Files, UnitDirectory(Opts.bUserScope)))
+	{
+		return false;
+	}
+
+	// a timer that is switched off, or that systemd has not loaded, is not as Install() leaves it
+	KString sOutput;
+	auto    sTimer = QuoteForShell(kFormat("{}.timer", m_sName));
+
+	return SystemctlCapture(Opts.bUserScope, kFormat("is-enabled {}", sTimer), sOutput) == 0
+	    && SystemctlCapture(Opts.bUserScope, kFormat("is-active {}" , sTimer), sOutput) == 0;
+
+#elif defined(DEKAF2_IS_MACOS)
+
+	if (!FilesAreIn(Files, PlistDirectory(Opts.bUserScope)))
+	{
+		return false;
+	}
+
+	// a plist that launchd has not loaded is not as Install() leaves it
+	KString sOutput;
+
+	return LaunchctlCapture(kFormat("print {}/{}", Domain(Opts.bUserScope), QuoteForShell(MakeLabel(m_sName))), sOutput) == 0;
+
+#else // DEKAF2_IS_WINDOWS
+
+	return false;
+
+#endif
+
+} // IsInstalledAs
 
 //-----------------------------------------------------------------------------
 bool KScheduledTask::RunNow()

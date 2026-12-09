@@ -216,6 +216,19 @@ public:
 	//-----------------------------------------------------------------------------
 
 	//-----------------------------------------------------------------------------
+	/// Tells if Install() would change anything. A caller that brings the tasks
+	/// in line with a configuration can so leave a task alone that is as wanted:
+	/// Install() restarts the timer of the task, and on macOS it stops a run in
+	/// progress.
+	/// @param Opts what Install() would register
+	/// @return true if the task is installed in the scope of Opts, is switched
+	/// on, and has the files that Install() would write for Opts. Always false
+	/// on Windows (error code NotSupported).
+	DEKAF2_NODISCARD
+	bool IsInstalledAs(const Options& Opts);
+	//-----------------------------------------------------------------------------
+
+	//-----------------------------------------------------------------------------
 	/// The files that Install() would write for the scheduler, without writing or
 	/// registering anything, and without a need for root: on Linux the units
 	/// name.service and name.timer, on macOS the plist of the job. The scope of

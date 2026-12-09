@@ -41,6 +41,7 @@
 
 #include <dekaf2/core/strings/kstringview.h>   // keep kstringview.h on top of kstringutils.h
 #include <dekaf2/core/strings/kstringutils.h>  // or gcc < 10 produces circular references!
+#include <dekaf2/core/strings/bits/kbyterarity.h>
 #include <dekaf2/crypto/encoding/khex.h>
 #if DEKAF2_HAS_INCLUDE(<dekaf2/web/url/kurl.h>)
 	#include <dekaf2/web/url/kurl.h>
@@ -51,6 +52,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
 
 #if DEKAF2_USE_SYSTEM_FASTFLOAT
 	#include <fast_float/fast_float.h>
@@ -156,6 +159,655 @@ std::size_t kReplace(KStringRef& sString,
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("no-ipa-cp")
 #endif
+
+namespace {
+
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+// The search of kReplace() for a needle of one byte. It calls memchr()
+// directly, without the way through memmem().
+class ByteSearcher
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	//------------------------------------------------------------------
+	explicit ByteSearcher(const KStringView sNeedle) noexcept
+	//------------------------------------------------------------------
+	: m_chNeedle(static_cast<unsigned char>(sNeedle.front()))
+	{
+	}
+
+	//------------------------------------------------------------------
+	// the size of the needle
+	static constexpr std::size_t size() noexcept
+	//------------------------------------------------------------------
+	{
+		return 1;
+	}
+
+	//------------------------------------------------------------------
+	// @return the first hit in the haystack, or nullptr
+	DEKAF2_ALWAYS_INLINE
+	void* operator()(const void* haystack, std::size_t iHaystackSize) const noexcept
+	//------------------------------------------------------------------
+	{
+		return std::memchr(const_cast<void*>(haystack), m_chNeedle, iHaystackSize);
+	}
+
+//------
+private:
+//------
+
+	int m_chNeedle;
+
+}; // ByteSearcher
+
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+// The search of kReplace() for a needle of two or more bytes. A kReplace()
+// prepares it once for all of its searches: memmem() picks the two bytes
+// to scan for with every call, and compares the needle with a call of
+// memcmp(). With many hits in a string both add up.
+//
+// A needle of up to iMaxCompared bytes is searched for in the way of
+// memmem(): memchr() scans for the rarest byte of the needle, a second
+// byte rejects most of the hits of memchr(), and the needle is compared
+// without a call. A longer needle is left to memmem().
+class NeedleSearcher
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	//------------------------------------------------------------------
+	// @param sNeedle at least two bytes, which have to stay valid
+	explicit NeedleSearcher(const KStringView sNeedle) noexcept
+	//------------------------------------------------------------------
+	: m_pNeedle(reinterpret_cast<const uint8_t*>(sNeedle.data()))
+	, m_iSize(sNeedle.size())
+	{
+		if (m_iSize <= iMaxCompared)
+		{
+			auto Rare  = detail::kFindRareBytes(m_pNeedle, m_iSize);
+
+			m_iRarest  = Rare.iRarest;
+			m_iSecond  = Rare.iSecond;
+			m_chRarest = m_pNeedle[m_iRarest];
+			m_chSecond = m_pNeedle[m_iSecond];
+		}
+	}
+
+	//------------------------------------------------------------------
+	// the size of the needle
+	std::size_t size() const noexcept
+	//------------------------------------------------------------------
+	{
+		return m_iSize;
+	}
+
+	//------------------------------------------------------------------
+	// @return the first hit in the haystack, or nullptr
+	DEKAF2_ALWAYS_INLINE
+	void* operator()(const void* haystack, std::size_t iHaystackSize) const noexcept
+	//------------------------------------------------------------------
+	{
+		if (DEKAF2_UNLIKELY(m_iSize > iMaxCompared))
+		{
+			return memmem(haystack, iHaystackSize, m_pNeedle, m_iSize);
+		}
+
+		if (DEKAF2_UNLIKELY(iHaystackSize < m_iSize))
+		{
+			return nullptr;
+		}
+
+		auto pHaystack = static_cast<const uint8_t*>(haystack);
+		// memchr() scans for the rarest byte, which sits m_iRarest bytes after
+		// the start of a candidate
+		auto pCur      = pHaystack + m_iRarest;
+		auto remaining = iHaystackSize - m_iSize + 1;
+		int  iMisses   = 0;
+
+		while (remaining)
+		{
+			auto pFound = static_cast<const uint8_t*>(std::memchr(pCur, m_chRarest, remaining));
+
+			if (pFound == nullptr)
+			{
+				break;
+			}
+
+			auto pCandidate = pFound - m_iRarest;
+
+			// a needle of two bytes is compared with these two checks
+			if (pCandidate[m_iSecond] == m_chSecond && (m_iSize == 2 || IsNeedle(pCandidate)))
+			{
+				return const_cast<uint8_t*>(pCandidate);
+			}
+
+			if (DEKAF2_UNLIKELY(++iMisses >= iMaxMisses))
+			{
+				// the rarest byte is frequent in this haystack, and memchr()
+				// stops too often: memmem() has a filter for this case
+				++pCandidate;
+
+				return memmem(pCandidate, static_cast<std::size_t>(pHaystack + iHaystackSize - pCandidate), m_pNeedle, m_iSize);
+			}
+
+			auto iAdvance = static_cast<std::size_t>(pFound - pCur) + 1;
+
+			pCur      += iAdvance;
+			remaining -= iAdvance;
+		}
+
+		return nullptr;
+	}
+
+//------
+private:
+//------
+
+	// the largest needle that is searched for and compared here
+	static constexpr std::size_t iMaxCompared = 16;
+	// the number of wrong hits of memchr() in one search after which memmem() takes over
+	static constexpr int iMaxMisses = 8;
+
+	//------------------------------------------------------------------
+	// @return the bytes at pBytes as a number, for a comparison
+	template<typename Number>
+	DEKAF2_ALWAYS_INLINE
+	static Number Load(const uint8_t* pBytes) noexcept
+	//------------------------------------------------------------------
+	{
+		Number iValue;
+		std::memcpy(&iValue, pBytes, sizeof(Number));
+		return iValue;
+	}
+
+	//------------------------------------------------------------------
+	// true if pCandidate starts and ends as the needle does, with both
+	// ends compared as a Number
+	template<typename Number>
+	DEKAF2_ALWAYS_INLINE
+	bool HasEnds(const uint8_t* pCandidate) const noexcept
+	//------------------------------------------------------------------
+	{
+		auto iLast = m_iSize - sizeof(Number);
+
+		return ((Load<Number>(pCandidate)         ^ Load<Number>(m_pNeedle)) |
+		        (Load<Number>(pCandidate + iLast) ^ Load<Number>(m_pNeedle + iLast))) == 0;
+	}
+
+	//------------------------------------------------------------------
+	// True if the needle starts at pCandidate. The first and the last 2, 4
+	// or 8 bytes of the needle are compared as numbers. For a needle between
+	// these sizes the two numbers overlap.
+	DEKAF2_ALWAYS_INLINE
+	bool IsNeedle(const uint8_t* pCandidate) const noexcept
+	//------------------------------------------------------------------
+	{
+		if (m_iSize >= 8)
+		{
+			return HasEnds<uint64_t>(pCandidate);
+		}
+
+		if (m_iSize >= 4)
+		{
+			return HasEnds<uint32_t>(pCandidate);
+		}
+
+		return HasEnds<uint16_t>(pCandidate);
+	}
+
+	const uint8_t* m_pNeedle;
+	std::size_t    m_iSize;
+	std::size_t    m_iRarest  { 0 };
+	std::size_t    m_iSecond  { 0 };
+	uint8_t        m_chRarest { 0 };
+	uint8_t        m_chSecond { 0 };
+
+}; // NeedleSearcher
+
+//----------------------------------------------------------------------
+// Copies the replacement to its place at a hit. Up to 16 bytes are copied
+// by two moves of a fixed size, which overlap for the sizes between. The
+// compiler turns these into loads and stores, where a call of memcpy()
+// for a few bytes costs more than the copy.
+DEKAF2_ALWAYS_INLINE
+void CopyReplacement(KStringRef::value_type* pszTarget,
+                     const KStringView::value_type* pszReplace,
+                     std::size_t iReplaceSize) noexcept
+//----------------------------------------------------------------------
+{
+	if (iReplaceSize > 16)
+	{
+		std::memcpy(pszTarget, pszReplace, iReplaceSize);
+	}
+	else if (iReplaceSize >= 8)
+	{
+		std::memcpy(pszTarget, pszReplace, 8);
+		std::memcpy(pszTarget + iReplaceSize - 8, pszReplace + iReplaceSize - 8, 8);
+	}
+	else if (iReplaceSize >= 4)
+	{
+		std::memcpy(pszTarget, pszReplace, 4);
+		std::memcpy(pszTarget + iReplaceSize - 4, pszReplace + iReplaceSize - 4, 4);
+	}
+	else if (iReplaceSize >= 2)
+	{
+		std::memcpy(pszTarget, pszReplace, 2);
+		std::memcpy(pszTarget + iReplaceSize - 2, pszReplace + iReplaceSize - 2, 2);
+	}
+	else if (iReplaceSize == 1)
+	{
+		*pszTarget = *pszReplace;
+	}
+
+} // CopyReplacement
+
+//----------------------------------------------------------------------
+// kReplace() for a search or a replacement that is a view into
+// the string itself: these get copied, as the string changes under them. A
+// function of its own keeps the copies out of the frame of kReplace().
+DEKAF2_NEVER_INLINE DEKAF2_COLD
+std::size_t ReplaceWithCopies(KStringRef& sString,
+							  const KStringView sSearch,
+							  const KStringView sReplace,
+							  KStringRef::size_type pos,
+							  bool bReplaceAll)
+//----------------------------------------------------------------------
+{
+	const KString sSearchCopy(sSearch);
+	const KString sReplaceCopy(sReplace);
+
+	return kReplace(sString, KStringView(sSearchCopy), KStringView(sReplaceCopy), pos, bReplaceAll);
+
+} // ReplaceWithCopies
+
+//----------------------------------------------------------------------
+// kReplace() for a replacement that is not longer than the search:
+// the string is changed in place, with every byte moved once at
+// most, and no move for same sizes.
+// @param pszFound the first hit, at or after pos
+template<class Searcher>
+DEKAF2_NEVER_INLINE
+std::size_t ReplaceInPlace(KStringRef& sString,
+                           const Searcher Search,
+						   const KStringView sReplace,
+						   KStringRef::size_type pos,
+						   KStringRef::value_type* pszFound,
+						   bool bReplaceAll)
+//----------------------------------------------------------------------
+{
+	const auto iSearchSize  = Search.size();
+	const auto iReplaceSize = sReplace.size();
+
+	// use a non-const ref to the first element, as .data() is const with C++ < 17
+	KStringRef::value_type* haystack = &sString[pos];
+	KStringRef::size_type haystackSize = sString.size() - pos;
+
+	KStringRef::size_type iNumReplacement = 0;
+
+	auto pszTarget = haystack;
+
+	for (;;)
+	{
+		auto untouchedSize = static_cast<KStringRef::size_type>(pszFound - haystack);
+
+		if (pszTarget < haystack)
+		{
+			std::memmove(pszTarget, haystack, untouchedSize);
+		}
+
+		pszTarget += untouchedSize;
+
+		if (DEKAF2_LIKELY(iReplaceSize != 0))
+		{
+			CopyReplacement(pszTarget, sReplace.data(), iReplaceSize);
+			pszTarget += iReplaceSize;
+		}
+
+		haystack = pszFound + iSearchSize;
+		haystackSize -= (iSearchSize + untouchedSize);
+
+		++iNumReplacement;
+
+		if (DEKAF2_UNLIKELY(bReplaceAll == false))
+		{
+			break;
+		}
+
+		pszFound = static_cast<KStringRef::value_type*>(Search(haystack, haystackSize));
+
+		if (pszFound == nullptr)
+		{
+			break;
+		}
+	}
+
+	if (pszTarget < haystack)
+	{
+		// the string got shorter: the rest moves up
+		if (DEKAF2_LIKELY(haystackSize > 0))
+		{
+			std::memmove(pszTarget, haystack, haystackSize);
+			pszTarget += haystackSize;
+		}
+
+		sString.resize(static_cast<KStringRef::size_type>(pszTarget - sString.data()));
+	}
+
+	return iNumReplacement;
+
+} // ReplaceInPlace
+
+//----------------------------------------------------------------------
+// kReplace() for a replacement that is longer than the search.
+// Not inlined, so that kReplace() does not pay for the frame with
+// the positions array when it does not get here.
+// @param pszFound the first hit, at or after pos
+template<class Searcher>
+DEKAF2_NEVER_INLINE
+std::size_t ReplaceWithLonger(KStringRef& sString,
+                              const Searcher Search,
+							  const KStringView sReplace,
+							  KStringRef::size_type pos,
+							  const KStringRef::value_type* pszFound,
+							  bool bReplaceAll)
+//----------------------------------------------------------------------
+{
+	const auto iSize        = sString.size();
+	const auto iSearchSize  = Search.size();
+	const auto iReplaceSize = sReplace.size();
+
+	// The position of the first hits are stored in an array of fixed size.
+	// If these are no more hits, the size of the result string is known before
+	// anything is moved: a string with enough capacity is changed in place,
+	// any other gets its result with one allocation of the exact size.
+	// With more hits the final size is estimated from how dense the
+	// first ones are - to count them would be a second search of the string,
+	// which costs more than a buffer that is some percent too large.
+
+	static constexpr KStringRef::size_type iMaxRemembered = 128;
+
+	KStringRef::size_type Positions[iMaxRemembered];
+	KStringRef::size_type iCount = 0;
+
+	const auto iGrow = iReplaceSize - iSearchSize;
+
+	// the hit after the remembered ones, if there are more
+	const KStringRef::value_type* pszNextHit = nullptr;
+
+	{
+		const auto* pszData = sString.data();
+		const auto* pszEnd  = pszData + iSize;
+
+		for (const KStringRef::value_type* pszHit = pszFound;;)
+		{
+			Positions[iCount++] = static_cast<KStringRef::size_type>(pszHit - pszData);
+
+			if (DEKAF2_UNLIKELY(bReplaceAll == false))
+			{
+				break;
+			}
+
+			pszHit += iSearchSize;
+			pszHit  = static_cast<const KStringRef::value_type*>(Search(pszHit, static_cast<std::size_t>(pszEnd - pszHit)));
+
+			if (pszHit == nullptr)
+			{
+				break;
+			}
+
+			if (iCount == iMaxRemembered)
+			{
+				pszNextHit = pszHit;
+				break;
+			}
+		}
+	}
+
+	if (DEKAF2_UNLIKELY(iGrow > (sString.max_size() - iSize) / iCount))
+	{
+		DEKAF2_THROW(std::length_error("kReplace: the result is too long for a string"));
+	}
+
+	// the size with the remembered hits replaced
+	const auto iNewSize = iSize + iCount * iGrow;
+
+	if (pszNextHit == nullptr && sString.capacity() >= iNewSize)
+	{
+		// All hits are known, and the string has the capacity: substitute in place,
+		// without an allocation. Fill the string from its end, hit by hit:
+		// what follows a hit moves to its final place, then the replacement
+		// goes in front of it. Every byte moves once.
+		kResizeUninitialized(sString, iNewSize);
+
+		auto* pszData      = &sString[0];
+		auto* pszSourceEnd = pszData + iSize;
+		auto* pszTarget    = pszData + iNewSize;
+
+		for (auto iHit = iCount; iHit-- > 0; )
+		{
+			auto* pszHit  = pszData + Positions[iHit];
+			auto* pszRest = pszHit + iSearchSize;
+			auto  iRest   = static_cast<KStringRef::size_type>(pszSourceEnd - pszRest);
+
+			pszTarget -= iRest;
+			std::memmove(pszTarget, pszRest, iRest);
+
+			pszTarget -= iReplaceSize;
+			CopyReplacement(pszTarget, sReplace.data(), iReplaceSize);
+
+			pszSourceEnd = pszHit;
+		}
+
+		return iCount;
+	}
+
+	// build the result in a new string
+
+	const auto* pszData      = sString.data();
+	const auto* pszSource    = pszData;
+	const auto* pszSourceEnd = pszData + iSize;
+
+	auto iReserve = iNewSize;
+
+	if (pszNextHit != nullptr)
+	{
+		// There are more hits than are stored. Take the rest of the string
+		// to be as dense with hits as the part up to here, and add an eighth.
+		// A string that needs more than that grows while it is built.
+		const auto iScanned   = static_cast<std::uint64_t>(pszNextHit - (pszData + pos));
+		const auto iRemaining = static_cast<std::uint64_t>(pszSourceEnd - pszNextHit);
+
+		auto iMoreHits = iRemaining / iScanned * iMaxRemembered + (iRemaining % iScanned) * iMaxRemembered / iScanned;
+		iMoreHits     += iMoreHits / 8 + 1;
+		// no more than fit into the rest of the string
+		iMoreHits      = std::min(iMoreHits, iRemaining / iSearchSize);
+
+		if (DEKAF2_LIKELY(iMoreHits <= (sString.max_size() - iNewSize) / iGrow))
+		{
+			iReserve += static_cast<KStringRef::size_type>(iMoreHits) * iGrow;
+		}
+	}
+
+	KStringRef sResult;
+
+#ifdef __cpp_lib_string_resize_and_overwrite
+
+	// The new string gets the estimated size without an initialization of its
+	// buffer, and the pieces are copied into the buffer. That saves two calls
+	// of append() for each hit.
+	kResizeUninitialized(sResult, iReserve);
+
+	auto* pszTarget = &sResult[0];
+
+	// the remembered hits - the first round copies the skipped start of the string as well
+	for (KStringRef::size_type iHit = 0; iHit < iCount; ++iHit)
+	{
+		const auto* pszHit = pszData + Positions[iHit];
+		auto        iPiece = static_cast<KStringRef::size_type>(pszHit - pszSource);
+
+		std::memcpy(pszTarget, pszSource, iPiece);
+		pszTarget += iPiece;
+
+		CopyReplacement(pszTarget, sReplace.data(), iReplaceSize);
+		pszTarget += iReplaceSize;
+
+		pszSource = pszHit + iSearchSize;
+	}
+
+	// the buffer has room for the rest of the string with this number of hits
+	auto iRoomForHits = (iReserve - iNewSize) / iGrow;
+
+	// and those after them
+	while (pszNextHit != nullptr)
+	{
+		if (DEKAF2_UNLIKELY(iRoomForHits == 0))
+		{
+			// The string has more hits than estimated. Make room for half as many
+			// as were found up to here, but for no more than fit into the rest
+			// of the string.
+			auto iUsed      = static_cast<KStringRef::size_type>(pszTarget - sResult.data());
+			auto iRemaining = static_cast<KStringRef::size_type>(pszSourceEnd - pszSource);
+
+			iRoomForHits = std::min(iCount / 2, iRemaining / iSearchSize);
+			iRoomForHits = std::min(iRoomForHits, (sResult.max_size() - iUsed - iRemaining) / iGrow);
+
+			if (DEKAF2_UNLIKELY(iRoomForHits == 0))
+			{
+				DEKAF2_THROW(std::length_error("kReplace: the result is too long for a string"));
+			}
+
+			// with the size cut to the used part, no more than that part gets
+			// copied into a new buffer
+			sResult.resize(iUsed);
+			kResizeUninitialized(sResult, iUsed + iRemaining + iRoomForHits * iGrow);
+
+			pszTarget = &sResult[0] + iUsed;
+		}
+
+		--iRoomForHits;
+
+		auto iPiece = static_cast<KStringRef::size_type>(pszNextHit - pszSource);
+
+		std::memcpy(pszTarget, pszSource, iPiece);
+		pszTarget += iPiece;
+
+		CopyReplacement(pszTarget, sReplace.data(), iReplaceSize);
+		pszTarget += iReplaceSize;
+
+		pszSource  = pszNextHit + iSearchSize;
+		pszNextHit = static_cast<const KStringRef::value_type*>(Search(pszSource, static_cast<std::size_t>(pszSourceEnd - pszSource)));
+
+		++iCount;
+	}
+
+	auto iRest = static_cast<KStringRef::size_type>(pszSourceEnd - pszSource);
+
+	std::memcpy(pszTarget, pszSource, iRest);
+	pszTarget += iRest;
+
+	// the estimate may have been too high
+	sResult.resize(static_cast<KStringRef::size_type>(pszTarget - sResult.data()));
+
+#else // of __cpp_lib_string_resize_and_overwrite
+
+	// This standard library initializes the buffer with a resize, which for
+	// the estimated size is a second pass over the buffer: reserve it, and
+	// append the pieces.
+	sResult.reserve(iReserve);
+
+	// the remembered hits - the first round copies the skipped start of the string as well
+	for (KStringRef::size_type iHit = 0; iHit < iCount; ++iHit)
+	{
+		const auto* pszHit = pszData + Positions[iHit];
+
+		sResult.append(pszSource, static_cast<KStringRef::size_type>(pszHit - pszSource));
+		sResult.append(sReplace.data(), iReplaceSize);
+
+		pszSource = pszHit + iSearchSize;
+	}
+
+	// and those after them
+	while (pszNextHit != nullptr)
+	{
+		sResult.append(pszSource, static_cast<KStringRef::size_type>(pszNextHit - pszSource));
+		sResult.append(sReplace.data(), iReplaceSize);
+
+		pszSource  = pszNextHit + iSearchSize;
+		pszNextHit = static_cast<const KStringRef::value_type*>(Search(pszSource, static_cast<std::size_t>(pszSourceEnd - pszSource)));
+
+		++iCount;
+	}
+
+	sResult.append(pszSource, static_cast<KStringRef::size_type>(pszSourceEnd - pszSource));
+
+#endif // of __cpp_lib_string_resize_and_overwrite
+
+	sString.swap(sResult);
+
+	return iCount;
+
+} // ReplaceWithLonger
+
+//----------------------------------------------------------------------
+// true if the view starts inside of the string itself
+inline bool IsPartOf(KStringView sView, const KStringRef& sString)
+//----------------------------------------------------------------------
+{
+	// as unsigned numbers a start in front of the string is far behind it:
+	// one comparison checks both ends
+	return reinterpret_cast<std::uintptr_t>(sView.data()) - reinterpret_cast<std::uintptr_t>(sString.data()) < sString.size();
+
+} // IsPartOf
+
+//----------------------------------------------------------------------
+// kReplace() with the prepared search: looks for the first hit, and
+// picks the way to replace by the sizes of search and replacement
+template<class Searcher>
+std::size_t ReplaceWith(const Searcher Search,
+                        KStringRef& sString,
+                        const KStringView sSearch,
+                        const KStringView sReplace,
+                        KStringRef::size_type pos,
+                        bool bReplaceAll)
+//----------------------------------------------------------------------
+{
+	// use a non-const ref to the first element, as .data() is const with C++ < 17
+	KStringRef::value_type* haystack = &sString[pos];
+	KStringRef::size_type haystackSize = sString.size() - pos;
+
+	auto pszFound = static_cast<KStringRef::value_type*>(Search(haystack, haystackSize));
+
+	if (DEKAF2_UNLIKELY(pszFound == nullptr))
+	{
+		return 0;
+	}
+
+	if (DEKAF2_UNLIKELY(IsPartOf(sSearch, sString) || IsPartOf(sReplace, sString)))
+	{
+		// the string changes under a view into it
+		return ReplaceWithCopies(sString, sSearch, sReplace, pos, bReplaceAll);
+	}
+
+	if (sReplace.size() <= sSearch.size())
+	{
+		return ReplaceInPlace(sString, Search, sReplace, pos, pszFound, bReplaceAll);
+	}
+
+	// the result is longer than the string
+	return ReplaceWithLonger(sString, Search, sReplace, pos, pszFound, bReplaceAll);
+
+} // ReplaceWith
+
+} // end of anonymous namespace
+
 //----------------------------------------------------------------------
 std::size_t kReplace(KStringRef& sString,
 					 const KStringView sSearch,
@@ -185,102 +837,12 @@ std::size_t kReplace(KStringRef& sString,
 		return kReplace(sString, sSearch.front(), sReplace.front(), pos, bReplaceAll);
 	}
 
-	KStringRef::size_type iNumReplacement = 0;
-	// use a non-const ref to the first element, as .data() is const with C++ < 17
-	KStringRef::value_type* haystack = &sString[pos];
-	KStringRef::size_type haystackSize = iSize - pos;
-
-	auto pszFound = static_cast<KStringRef::value_type*>(memmem(haystack, haystackSize, sSearch.data(), iSearchSize));
-
-	if (DEKAF2_LIKELY(pszFound != nullptr))
+	if (iSearchSize == 1)
 	{
-
-		if (iReplaceSize <= iSearchSize)
-		{
-			// execute an in-place substitution
-
-			auto pszTarget = haystack;
-
-			while (pszFound)
-			{
-				auto untouchedSize = static_cast<KStringRef::size_type>(pszFound - haystack);
-
-				if (pszTarget < haystack)
-				{
-					std::memmove(pszTarget, haystack, untouchedSize);
-				}
-
-				pszTarget += untouchedSize;
-
-				if (DEKAF2_LIKELY(iReplaceSize != 0))
-				{
-					std::memmove(pszTarget, sReplace.data(), iReplaceSize);
-					pszTarget += iReplaceSize;
-				}
-
-				haystack = pszFound + iSearchSize;
-				haystackSize -= (iSearchSize + untouchedSize);
-
-				pszFound = static_cast<KStringRef::value_type*>(memmem(haystack, haystackSize, sSearch.data(), iSearchSize));
-
-				++iNumReplacement;
-
-				if (DEKAF2_UNLIKELY(bReplaceAll == false))
-				{
-					break;
-				}
-			}
-
-			if (DEKAF2_LIKELY(haystackSize > 0))
-			{
-				std::memmove(pszTarget, haystack, haystackSize);
-				pszTarget += haystackSize;
-			}
-
-			auto iResultSize = static_cast<KStringRef::size_type>(pszTarget - sString.data());
-			sString.resize(iResultSize);
-
-		}
-		else
-		{
-			// execute a copy substitution
-
-			KString sResult;
-			// make room for at least one replace without realloc
-			sResult.reserve(iSize + iReplaceSize - iSearchSize);
-
-			if (DEKAF2_UNLIKELY(pos))
-			{
-				// copy the skipped part of the source string
-				sResult.append(sString, 0, pos);
-			}
-
-			while (pszFound)
-			{
-				auto untouchedSize = static_cast<KStringRef::size_type>(pszFound - haystack);
-				sResult.append(haystack, untouchedSize);
-				sResult.append(sReplace.data(), iReplaceSize);
-
-				haystack = pszFound + iSearchSize;
-				haystackSize -= (iSearchSize + untouchedSize);
-
-				pszFound = static_cast<KStringRef::value_type*>(memmem(haystack, haystackSize, sSearch.data(), iSearchSize));
-
-				++iNumReplacement;
-
-				if (DEKAF2_UNLIKELY(bReplaceAll == false))
-				{
-					break;
-				}
-			}
-
-			sResult.append(haystack, haystackSize);
-			sString.swap(sResult);
-
-		}
+		return ReplaceWith(ByteSearcher(sSearch), sString, sSearch, sReplace, pos, bReplaceAll);
 	}
 
-	return iNumReplacement;
+	return ReplaceWith(NeedleSearcher(sSearch), sString, sSearch, sReplace, pos, bReplaceAll);
 
 } // kReplace
 

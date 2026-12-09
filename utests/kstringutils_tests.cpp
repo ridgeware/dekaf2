@@ -2328,6 +2328,306 @@ TEST_CASE("KStringUtils") {
 		CHECK ( Stop3.getStart() == Stop1.getStart() );
 	}
 
+	SECTION("kReplace with a longer replacement")
+	{
+		// the plain way: search from the front, hits do not overlap
+		auto Expected = [](KStringView sText, KStringView sSearch, KStringView sReplace, std::size_t iPos, bool bAll)
+		{
+			KString sOut(sText.substr(0, iPos));
+
+			for (bool bFirst = true;; bFirst = false)
+			{
+				auto iHit = (bAll || bFirst) ? sText.find(sSearch, iPos) : KStringView::npos;
+
+				if (iHit == KStringView::npos)
+				{
+					break;
+				}
+
+				sOut += sText.substr(iPos, iHit - iPos);
+				sOut += sReplace;
+				iPos  = iHit + sSearch.size();
+			}
+
+			sOut += sText.substr(iPos);
+
+			return sOut;
+		};
+
+		// from one hit to more hits than kReplace() remembers
+		for (std::size_t iHits : { 1, 2, 127, 128, 129, 130, 500, 5000 })
+		{
+			KString sText;
+
+			for (std::size_t i = 0; i < iHits; ++i)
+			{
+				sText += KString(i % 7, '-');
+				sText += "abc";
+			}
+
+			sText += "tail";
+
+			for (KStringView sReplace : { "abcd", "0123456789012345678901234567890123456789" })
+			{
+				for (std::size_t iPos : { std::size_t(0), std::size_t(1), sText.size() / 2 })
+				{
+					for (bool bAll : { true, false })
+					{
+						INFO ( kFormat("{} hits, replacement of {} bytes, from {}, all {}", iHits, sReplace.size(), iPos, bAll) );
+
+						auto sExpected = Expected(sText, "abc", sReplace, iPos, bAll);
+
+						// a string of just its size
+						KString s1(sText);
+						auto n1 = kReplace(s1, "abc", sReplace, iPos, bAll);
+						CHECK ( s1 == sExpected );
+						CHECK ( s1.size() == strlen(s1.c_str()) );
+
+						// a string with the room for the result
+						KString s2;
+						s2.reserve(sExpected.size());
+						// appended, as an assignment may give up the room
+						s2 += sText;
+						auto pBuffer = s2.data();
+						auto n2 = kReplace(s2, "abc", sReplace, iPos, bAll);
+						CHECK ( s2 == sExpected );
+						CHECK ( n2 == n1 );
+
+						if (n2 <= 128)
+						{
+							// all hits are known before the first move: no new buffer
+							bool bSameBuffer = s2.data() == pBuffer;
+							CHECK ( bSameBuffer );
+						}
+
+						// through std::string and KString::Replace()
+						std::string s3(sText.c_str(), sText.size());
+						kReplace(s3, "abc", sReplace, iPos, bAll);
+						CHECK ( KStringView(s3) == sExpected );
+
+						KString s4(sText);
+						s4.Replace("abc", sReplace, iPos, bAll);
+						CHECK ( s4 == sExpected );
+					}
+				}
+			}
+		}
+
+		// no hit, and with room that is not needed
+		KString s("no hit in here");
+		s.reserve(200);
+		CHECK ( kReplace(s, "abc", "abcdef") == 0 );
+		CHECK ( s == "no hit in here" );
+
+		// hits that would overlap: the first one from the front counts
+		s = "aaaaa";
+		CHECK ( kReplace(s, "aa", "bbb") == 2 );
+		CHECK ( s == "bbbbbba" );
+	}
+
+	SECTION("kReplace with parts of the string itself")
+	{
+		// search and replacement are views into the string that changes
+		KString s("abcabcabc-xyz");
+		CHECK ( kReplace(s, s.ToView(0, 3), "Q") == 3 );
+		CHECK ( s == "QQQ-xyz" );
+
+		s = "abcabcabc-xyz";
+		CHECK ( kReplace(s, s.ToView(0, 3), s.ToView(9, 4)) == 3 );
+		CHECK ( s == "-xyz-xyz-xyz-xyz" );
+
+		s = "abcabcabc-xyz";
+		CHECK ( kReplace(s, "abc", s.ToView(10, 3)) == 3 );
+		CHECK ( s == "xyzxyzxyz-xyz" );
+
+		s = "abcabcabc-xyz";
+		s.reserve(100);
+		CHECK ( kReplace(s, "bc", s.ToView(0, 5)) == 3 );
+		CHECK ( s == "aabcabaabcabaabcab-xyz" );
+
+		s = "xyz-abcabcabc";
+		CHECK ( kReplace(s, "abc", s.ToView(0, 2)) == 3 );
+		CHECK ( s == "xyz-xyxyxy" );
+
+		// the whole string for itself
+		s = "abc";
+		CHECK ( kReplace(s, s.ToView(), s.ToView()) == 1 );
+		CHECK ( s == "abc" );
+	}
+
+	SECTION("kReplace with searches and replacements of many sizes")
+	{
+		// the plain way with std::string, which does not use the search of dekaf2
+		auto Expected = [](const std::string& sText, const std::string& sSearch, const std::string& sReplace, std::size_t iPos, bool bAll, std::size_t& iHits)
+		{
+			std::string sOut(sText, 0, iPos);
+
+			iHits = 0;
+
+			for (;;)
+			{
+				auto iHit = (bAll || iHits == 0) ? sText.find(sSearch, iPos) : std::string::npos;
+
+				if (iHit == std::string::npos)
+				{
+					break;
+				}
+
+				sOut.append(sText, iPos, iHit - iPos);
+				sOut.append(sReplace);
+				iPos = iHit + sSearch.size();
+				++iHits;
+			}
+
+			sOut.append(sText, iPos, std::string::npos);
+
+			return sOut;
+		};
+
+		// a string of the given size, of letters and punctuation
+		auto Make = [](std::size_t iSize, KStringView sAlphabet)
+		{
+			std::string sOut;
+
+			for (std::size_t i = 0; i < iSize; ++i)
+			{
+				sOut += sAlphabet[(i * 3 + iSize) % sAlphabet.size()];
+			}
+
+			return sOut;
+		};
+
+		// the search with one byte changed: it has most of the bytes that kReplace() scans for
+		auto NearMiss = [](const std::string& sSearch, std::size_t iChange)
+		{
+			std::string sOut(sSearch);
+			auto& ch = sOut[iChange % sOut.size()];
+
+			ch = (ch == '~') ? '^' : '~';
+
+			return sOut;
+		};
+
+		// one byte, two bytes, the sizes around 16 bytes, a long one, and two with bytes above 0x7f
+		std::vector<std::string> Searches;
+
+		for (std::size_t iSize : { 1, 2, 3, 4, 5, 8, 9, 16, 17, 40 })
+		{
+			Searches.push_back(Make(iSize, "e,t;a.o:n-"));
+		}
+
+		Searches.push_back("\xC3\xA4");
+		Searches.push_back("\xE2\x86\x92\xC3\xB6\xC3\xBC");
+
+		// none, and the sizes around 2, 4, 8 and 16 bytes
+		std::vector<std::string> Replacements;
+
+		for (std::size_t iSize : { 0, 1, 2, 3, 4, 7, 8, 9, 16, 17, 40 })
+		{
+			Replacements.push_back(Make(iSize, "XY\xC3\x9C" "Z=+"));
+		}
+
+		for (const auto& sSearch : Searches)
+		{
+			std::string sMisses;
+
+			for (std::size_t i = 0; i < 24; ++i)
+			{
+				sMisses += NearMiss(sSearch, i);
+			}
+
+			std::vector<std::string> Texts;
+
+			// no hit
+			Texts.push_back(sMisses);
+
+			// two hits between more wrong candidates than kReplace() accepts from memchr(), the last one at the end
+			Texts.push_back(sMisses + sSearch + sMisses + sSearch);
+
+			// more hits than kReplace() remembers, one after the other
+			{
+				std::string sText;
+
+				for (std::size_t i = 0; i < 300; ++i)
+				{
+					sText += sSearch;
+				}
+
+				Texts.push_back(sText);
+			}
+
+			// few hits at the start, many after them: the estimate of the size is too low
+			{
+				std::string sText;
+
+				for (std::size_t i = 0; i < 130; ++i)
+				{
+					sText += sSearch;
+					sText += NearMiss(sSearch, i);
+					sText += "----------------";
+				}
+
+				for (std::size_t i = 0; i < 600; ++i)
+				{
+					sText += sSearch;
+				}
+
+				sText += "tail";
+
+				Texts.push_back(sText);
+			}
+
+			// many hits at the start, none after them: the estimate of the size is too high
+			{
+				std::string sText;
+
+				for (std::size_t i = 0; i < 200; ++i)
+				{
+					sText += sSearch;
+				}
+
+				for (std::size_t i = 0; i < 400; ++i)
+				{
+					sText += NearMiss(sSearch, i);
+					sText += "--";
+				}
+
+				Texts.push_back(sText);
+			}
+
+			for (const auto& sReplace : Replacements)
+			{
+				for (std::size_t iText = 0; iText < Texts.size(); ++iText)
+				{
+					const auto& sText = Texts[iText];
+
+					for (std::size_t iPos : { std::size_t(0), sSearch.size() + 1 })
+					{
+						for (bool bAll : { true, false })
+						{
+							if (iPos > 0 && iText > 1)
+							{
+								// a start inside of the string is checked with the short texts
+								continue;
+							}
+
+							INFO ( kFormat("search of {} bytes, replacement of {} bytes, text {}, from {}, all {}", sSearch.size(), sReplace.size(), iText, iPos, bAll) );
+
+							std::size_t iHits;
+							auto sExpected = Expected(sText, sSearch, sReplace, iPos, bAll, iHits);
+
+							KString s(sText);
+							auto n = kReplace(s, sSearch, sReplace, iPos, bAll);
+							bool bSame = KStringView(s) == KStringView(sExpected);
+							CHECK ( bSame );
+							CHECK ( n == iHits );
+						}
+					}
+				}
+			}
+		}
+	}
+
 	SECTION("kReplace char char")
 	{
 		KString s = "hello world";

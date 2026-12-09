@@ -222,8 +222,10 @@ public:
 	/// progress.
 	/// @param Opts what Install() would register
 	/// @return true if the task is installed in the scope of Opts, is switched
-	/// on, and has the files that Install() would write for Opts. Always false
-	/// on Windows (error code NotSupported).
+	/// on, and has the files that Install() would write for Opts. On Linux false
+	/// also for files that changed after systemd loaded them. On macOS such a
+	/// change of the plist goes unnoticed. Always false on Windows (error code
+	/// NotSupported).
 	DEKAF2_NODISCARD
 	bool IsInstalledAs(const Options& Opts);
 	//-----------------------------------------------------------------------------

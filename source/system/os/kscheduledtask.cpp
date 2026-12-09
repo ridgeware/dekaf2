@@ -1649,12 +1649,20 @@ bool KScheduledTask::IsInstalledAs(const Options& Opts)
 		return false;
 	}
 
-	// a timer that is switched off, or that systemd has not loaded, is not as Install() leaves it
-	KString sOutput;
-	auto    sTimer = QuoteForShell(kFormat("{}.timer", m_sName));
+	// A timer that is switched off, or that systemd has not started, is not as
+	// Install() leaves it. Neither are units whose files were replaced after
+	// systemd loaded them: it goes on with what it loaded until it is told to
+	// load again. The service unit is asked as well, as each unit only tells
+	// about its own file.
+	auto sTimer   = ShowProperties(Opts.bUserScope, kFormat("{}.timer", m_sName),
+	                               "-p UnitFileState -p ActiveState -p NeedDaemonReload");
+	auto sService = ShowProperties(Opts.bUserScope, kFormat("{}.service", m_sName),
+	                               "-p NeedDaemonReload");
 
-	return SystemctlCapture(Opts.bUserScope, kFormat("is-enabled {}", sTimer), sOutput) == 0
-	    && SystemctlCapture(Opts.bUserScope, kFormat("is-active {}" , sTimer), sOutput) == 0;
+	return Property(sTimer  , "UnitFileState"   ) == "enabled"
+	    && Property(sTimer  , "ActiveState"     ) == "active"
+	    && Property(sTimer  , "NeedDaemonReload") == "no"
+	    && Property(sService, "NeedDaemonReload") == "no";
 
 #elif defined(DEKAF2_IS_MACOS)
 

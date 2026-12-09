@@ -8,6 +8,9 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/system/os/ksystem.h>
 #include <dekaf2/system/filesystem/kfilesystem.h>
+#ifdef DEKAF2_IS_LINUX
+	#include <dekaf2/system/os/bits/kservice_utils.h>
+#endif
 #include <algorithm>
 
 using namespace dekaf2;
@@ -493,6 +496,25 @@ TEST_CASE("KScheduledTask")
 			Other = Options;
 			Other.bUserScope = !Options.bUserScope;
 			CHECK_FALSE ( Task.IsInstalledAs(Other) );
+		}
+#endif
+
+#ifdef DEKAF2_IS_LINUX
+		{
+			// Units that are replaced without telling systemd: it goes on with those
+			// that it loaded, so the task is not as Install() would leave it.
+			auto Replaced = Options;
+			Replaced.Arguments = { "replaced" };
+			REQUIRE ( Task.Export(Replaced, detail::kservice::UnitDirectory(Options.bUserScope)) );
+			CHECK_FALSE ( Task.IsInstalledAs(Replaced) );
+			CHECK_FALSE ( Task.IsInstalledAs(Options) );
+
+			// Install() makes systemd load them
+			CHECK ( Task.Install(Replaced) );
+			CHECK ( Task.IsInstalledAs(Replaced) );
+
+			CHECK ( Task.Install(Options) );
+			CHECK ( Task.IsInstalledAs(Options) );
 		}
 #endif
 

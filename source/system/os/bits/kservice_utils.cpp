@@ -75,7 +75,7 @@ KString QuoteForShell(KStringView sValue)
 #ifdef DEKAF2_IS_LINUX
 
 //-----------------------------------------------------------------------------
-KString UnitFilePath(KStringView sServiceName, bool bUserScope, KStringView sSuffix)
+KString UnitDirectory(bool bUserScope)
 //-----------------------------------------------------------------------------
 {
 	if (bUserScope)
@@ -93,10 +93,25 @@ KString UnitFilePath(KStringView sServiceName, bool bUserScope, KStringView sSuf
 			sBase += "/.config";
 		}
 
-		return kFormat("{}/systemd/user/{}{}", sBase, sServiceName, sSuffix);
+		return kFormat("{}/systemd/user", sBase);
 	}
 
-	return kFormat("/etc/systemd/system/{}{}", sServiceName, sSuffix);
+	return "/etc/systemd/system";
+
+} // UnitDirectory
+
+//-----------------------------------------------------------------------------
+KString UnitFilePath(KStringView sServiceName, bool bUserScope, KStringView sSuffix)
+//-----------------------------------------------------------------------------
+{
+	auto sDirectory = UnitDirectory(bUserScope);
+
+	if (sDirectory.empty())
+	{
+		return {};
+	}
+
+	return kFormat("{}/{}{}", sDirectory, sServiceName, sSuffix);
 
 } // UnitFilePath
 
@@ -295,7 +310,7 @@ KString LabelToName(KStringView sLabel)
 } // LabelToName
 
 //-----------------------------------------------------------------------------
-KString PlistPath(KStringView sLabel, bool bUserScope)
+KString PlistDirectory(bool bUserScope)
 //-----------------------------------------------------------------------------
 {
 	if (bUserScope)
@@ -306,10 +321,25 @@ KString PlistPath(KStringView sLabel, bool bUserScope)
 		{
 			return {};
 		}
-		return kFormat("{}/Library/LaunchAgents/{}.plist", sHome, sLabel);
+		return kFormat("{}/Library/LaunchAgents", sHome);
 	}
 
-	return kFormat("/Library/LaunchDaemons/{}.plist", sLabel);
+	return "/Library/LaunchDaemons";
+
+} // PlistDirectory
+
+//-----------------------------------------------------------------------------
+KString PlistPath(KStringView sLabel, bool bUserScope)
+//-----------------------------------------------------------------------------
+{
+	auto sDirectory = PlistDirectory(bUserScope);
+
+	if (sDirectory.empty())
+	{
+		return {};
+	}
+
+	return kFormat("{}/{}.plist", sDirectory, sLabel);
 
 } // PlistPath
 

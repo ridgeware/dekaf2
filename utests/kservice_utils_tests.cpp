@@ -58,6 +58,24 @@ TEST_CASE("KServiceUtils")
 
 		CHECK ( ToOnCalendar(Schedule) == Expected );
 	}
+
+	SECTION("the paths of units")
+	{
+		using namespace detail::kservice;
+
+		CHECK ( UnitDirectory(false) == "/etc/systemd/system" );
+		CHECK ( UnitFilePath("report", false)           == "/etc/systemd/system/report.service" );
+		CHECK ( UnitFilePath("report", false, ".timer") == "/etc/systemd/system/report.timer" );
+
+		// the units of a user, if the user has a home directory
+		auto sDirectory = UnitDirectory(true);
+
+		if (!sDirectory.empty())
+		{
+			CHECK ( sDirectory.ends_with("/systemd/user") );
+			CHECK ( UnitFilePath("report", true, ".timer") == kFormat("{}/report.timer", sDirectory) );
+		}
+	}
 #endif
 
 #ifdef DEKAF2_IS_MACOS
@@ -227,6 +245,23 @@ TEST_CASE("KServiceUtils")
 		{
 			INFO ( sName );
 			CHECK ( MakeLabel(LabelToName(MakeLabel(sName))) == MakeLabel(sName) );
+		}
+	}
+
+	SECTION("the paths of plists")
+	{
+		using namespace detail::kservice;
+
+		CHECK ( PlistDirectory(false) == "/Library/LaunchDaemons" );
+		CHECK ( PlistPath("net.example.report", false) == "/Library/LaunchDaemons/net.example.report.plist" );
+
+		// the plists of a user, if the user has a home directory
+		auto sDirectory = PlistDirectory(true);
+
+		if (!sDirectory.empty())
+		{
+			CHECK ( sDirectory.ends_with("/Library/LaunchAgents") );
+			CHECK ( PlistPath("net.example.report", true) == kFormat("{}/net.example.report.plist", sDirectory) );
 		}
 	}
 #endif

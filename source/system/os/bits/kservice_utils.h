@@ -77,6 +77,10 @@ KString QuoteForShell(KStringView sValue);
 
 #ifdef DEKAF2_IS_LINUX
 
+/// Directory of the systemd unit files under the requested scope. Returns an
+/// empty string for user scope when $HOME cannot be resolved.
+KString UnitDirectory(bool bUserScope);
+
 /// Filesystem path of the systemd unit file for sServiceName under the
 /// requested scope. Returns an empty string for user scope when $HOME cannot
 /// be resolved. sSuffix is the type of the unit.
@@ -129,6 +133,10 @@ KString MakeLabel(KStringView sServiceName);
 /// MakeLabel() made from a name without a dot loses the prefix "org.dekaf2."
 /// again, any other label is the name.
 KString LabelToName(KStringView sLabel);
+
+/// Directory of the launchd plists under the requested scope. Returns an
+/// empty string for user scope when $HOME cannot be resolved.
+KString PlistDirectory(bool bUserScope);
 
 /// Filesystem path of the launchd plist for sLabel under the requested scope.
 /// Returns an empty string for user scope when $HOME cannot be resolved.

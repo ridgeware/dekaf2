@@ -49,6 +49,9 @@
 	#include <dekaf2/core/strings/kregex.h>
 #endif
 
+#include <algorithm>
+#include <cstdint>
+
 #if DEKAF2_USE_SYSTEM_FASTFLOAT
 	#include <fast_float/fast_float.h>
 #else
@@ -56,6 +59,36 @@
 #endif
 
 DEKAF2_NAMESPACE_BEGIN
+
+namespace {
+
+//----------------------------------------------------------------------
+// Replaces chSearch by chReplace in a block of at most 255 bytes and
+// returns the count of replaced bytes. A count that fits into a byte
+// lets the compiler turn the loop into vector code. The loop runs over
+// an index, as MSVC does not vectorize it over a pointer. Not inlined,
+// so that the vector code does not depend on the calling function.
+DEKAF2_NEVER_INLINE
+std::size_t ReplaceInBlock(KStringRef::value_type* pszBlock,
+                           std::size_t iBlockSize,
+                           KStringRef::value_type chSearch,
+                           KStringRef::value_type chReplace) noexcept
+//----------------------------------------------------------------------
+{
+	uint8_t iHits { 0 };
+
+	for (std::size_t i = 0; i < iBlockSize; ++i)
+	{
+		bool bHit   = pszBlock[i] == chSearch;
+		pszBlock[i] = bHit ? chReplace : pszBlock[i];
+		iHits      += bHit;
+	}
+
+	return iHits;
+
+} // ReplaceInBlock
+
+} // end of anonymous namespace
 
 //----------------------------------------------------------------------
 std::size_t kReplace(KStringRef& sString,
@@ -65,18 +98,51 @@ std::size_t kReplace(KStringRef& sString,
 					 bool bReplaceAll)
 //----------------------------------------------------------------------
 {
+	// Hits that are close to each other are replaced in blocks of iBlock
+	// bytes, for as long as a block has iMinHits hits. With fewer hits a
+	// search for each of them costs less than the block.
+	static constexpr KStringRef::size_type iBlock   = 192;
+	static constexpr KStringRef::size_type iMinHits = 2;
+	static constexpr KStringRef::size_type iNear    = iBlock / iMinHits;
+
+	static_assert(iBlock <= 255, "ReplaceInBlock() counts the hits of a block in a byte");
+
 	KStringRef::size_type iReplaced{0};
+
+	auto iSize = sString.size();
+	// the end of the replacement before, npos ahead of the first hit
+	auto iLast = npos;
 
 	while ((pos = sString.find(chSearch, pos)) != npos)
 	{
-		sString[pos] = chReplace;
-		++pos;
-		++iReplaced;
-
-		if (!bReplaceAll)
+		if (!bReplaceAll || iLast == npos || pos - iLast >= iNear)
 		{
-			break;
+			sString[pos] = chReplace;
+			++pos;
+			++iReplaced;
+
+			if (!bReplaceAll)
+			{
+				break;
+			}
 		}
+		else
+		{
+			// this hit is close to the one before
+			KStringRef::size_type iHits;
+
+			do
+			{
+				auto iBlockSize = std::min(iBlock, iSize - pos);
+
+				iHits      = ReplaceInBlock(&sString[pos], iBlockSize, chSearch, chReplace);
+				iReplaced += iHits;
+				pos       += iBlockSize;
+			}
+			while (iHits >= iMinHits && pos < iSize);
+		}
+
+		iLast = pos;
 	}
 
 	return iReplaced;

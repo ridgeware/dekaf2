@@ -2356,6 +2356,134 @@ TEST_CASE("KStringUtils") {
 		CHECK ( n == 3 );
 	}
 
+	SECTION("kReplace char char with hits at many distances")
+	{
+		// the plain way, one byte after the other
+		auto Expected = [](const std::string& sText, char chSearch, char chReplace, std::size_t iPos, bool bAll, std::size_t& iHits)
+		{
+			std::string sOut(sText);
+
+			iHits = 0;
+
+			for (std::size_t i = iPos; i < sOut.size(); ++i)
+			{
+				if (sOut[i] == chSearch)
+				{
+					sOut[i] = chReplace;
+					++iHits;
+
+					if (!bAll)
+					{
+						break;
+					}
+				}
+			}
+
+			return sOut;
+		};
+
+		// the texts, with a '#' for every hit
+		std::vector<std::string> Patterns;
+
+		// hits at the same distance from each other. kReplace() replaces hits that are close
+		// to each other in blocks of 192 bytes, so the sizes and distances are those around
+		// a block, around half a block, and around the vectors in a block
+		for (std::size_t iSize : { 0, 1, 15, 16, 17, 95, 96, 97, 191, 192, 193, 385, 700 })
+		{
+			for (std::size_t iDistance : { 1, 2, 7, 95, 96, 97, 191, 192, 193, 500 })
+			{
+				for (std::size_t iFirst : { 0, 5 })
+				{
+					std::string sPattern(iSize, 'x');
+
+					for (std::size_t i = iFirst; i < iSize; i += iDistance)
+					{
+						sPattern[i] = '#';
+					}
+
+					Patterns.push_back(sPattern);
+				}
+			}
+		}
+
+		// single hits, and hits that make a block have one hit or two
+		std::vector<std::vector<std::size_t>> HitsIn600 =
+		{
+			{ 0 }, { 599 }, { 95 }, { 96 }, { 10, 201 }, { 10, 202 }, { 100, 150, 500 },
+			{ 0, 96, 192, 288 }, { 0, 95, 190, 285, 380 }, { 300, 301, 598, 599 }
+		};
+
+		for (const auto& Hits : HitsIn600)
+		{
+			std::string sPattern(600, 'x');
+
+			for (auto iHit : Hits)
+			{
+				sPattern[iHit] = '#';
+			}
+
+			Patterns.push_back(sPattern);
+		}
+
+		{
+			// many hits, a stretch without one, a single hit, a pair, and many hits up to the end
+			std::string sPattern(2000, 'x');
+
+			for (std::size_t i = 0; i < 500; i += 3)
+			{
+				sPattern[i] = '#';
+			}
+
+			sPattern[ 900] = '#';
+			sPattern[1100] = '#';
+			sPattern[1110] = '#';
+
+			for (std::size_t i = 1500; i < sPattern.size(); i += 2)
+			{
+				sPattern[i] = '#';
+			}
+
+			Patterns.push_back(sPattern);
+		}
+
+		// a space for an underscore, two bytes above 0x7f, and a char for itself
+		for (KStringView sChars : { " _", "\xE4\xF6", "aa" })
+		{
+			auto chSearch  = sChars[0];
+			auto chReplace = sChars[1];
+
+			for (std::size_t iPattern = 0; iPattern < Patterns.size(); ++iPattern)
+			{
+				std::string sText(Patterns[iPattern]);
+
+				for (auto& ch : sText)
+				{
+					if (ch == '#')
+					{
+						ch = chSearch;
+					}
+				}
+
+				for (std::size_t iPos : { std::size_t(0), std::size_t(1), sText.size() / 2, sText.size(), sText.size() + 1, KString::npos })
+				{
+					for (bool bAll : { true, false })
+					{
+						INFO ( kFormat("pattern {}, search for char {}, from {}, all {}", iPattern, static_cast<int>(chSearch), iPos, bAll) );
+
+						std::size_t iHits;
+						auto sExpected = Expected(sText, chSearch, chReplace, iPos, bAll, iHits);
+
+						KString s(sText);
+						auto n = kReplace(s, chSearch, chReplace, iPos, bAll);
+						bool bSame = KStringView(s) == KStringView(sExpected);
+						CHECK ( bSame );
+						CHECK ( n == iHits );
+					}
+				}
+			}
+		}
+	}
+
 	SECTION("kToUpper and kToLower")
 	{
 		CHECK ( kToUpper("hello") == "HELLO" );

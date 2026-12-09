@@ -259,6 +259,13 @@ std::vector<KString> ToOnCalendar(const KSchedule& Schedule)
 
 #ifdef DEKAF2_IS_MACOS
 
+namespace {
+
+// what MakeLabel() puts in front of a name without a dot
+constexpr KStringView sLabelPrefix = "org.dekaf2.";
+
+} // end of anonymous namespace
+
 //-----------------------------------------------------------------------------
 KString MakeLabel(KStringView sServiceName)
 //-----------------------------------------------------------------------------
@@ -267,9 +274,25 @@ KString MakeLabel(KStringView sServiceName)
 	{
 		return KString(sServiceName);
 	}
-	return kFormat("org.dekaf2.{}", sServiceName);
+	return kFormat("{}{}", sLabelPrefix, sServiceName);
 
 } // MakeLabel
+
+//-----------------------------------------------------------------------------
+KString LabelToName(KStringView sLabel)
+//-----------------------------------------------------------------------------
+{
+	auto sName = sLabel;
+
+	// MakeLabel() puts the prefix only in front of a name without a dot
+	if (sName.remove_prefix(sLabelPrefix) && !sName.empty() && sName.find('.') == KStringView::npos)
+	{
+		return KString(sName);
+	}
+
+	return KString(sLabel);
+
+} // LabelToName
 
 //-----------------------------------------------------------------------------
 KString PlistPath(KStringView sLabel, bool bUserScope)

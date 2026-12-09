@@ -125,6 +125,11 @@ std::vector<KString> ToOnCalendar(const KSchedule& Schedule);
 /// globally unique without the caller needing to care.
 KString MakeLabel(KStringView sServiceName);
 
+/// The reverse of MakeLabel(): the service name for a label. A label that
+/// MakeLabel() made from a name without a dot loses the prefix "org.dekaf2."
+/// again, any other label is the name.
+KString LabelToName(KStringView sLabel);
+
 /// Filesystem path of the launchd plist for sLabel under the requested scope.
 /// Returns an empty string for user scope when $HOME cannot be resolved.
 KString PlistPath(KStringView sLabel, bool bUserScope);

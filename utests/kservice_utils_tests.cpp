@@ -205,6 +205,30 @@ TEST_CASE("KServiceUtils")
 		CHECK ( FromPlist("<html><body/></html>").is_null() );
 		CHECK ( FromPlist("<plist version=\"1.0\"/>").is_null() );
 	}
+
+	SECTION("the label of a job")
+	{
+		using namespace detail::kservice;
+
+		CHECK ( MakeLabel("nightly-report")     == "org.dekaf2.nightly-report" );
+		CHECK ( MakeLabel("net.example.report") == "net.example.report" );
+
+		// and back
+		CHECK ( LabelToName("org.dekaf2.nightly-report") == "nightly-report" );
+		CHECK ( LabelToName("net.example.report")        == "net.example.report" );
+		CHECK ( LabelToName("nightly-report")            == "nightly-report" );
+
+		// a name with a dot is its own label, also with the prefix
+		CHECK ( MakeLabel("org.dekaf2.nightly.report")   == "org.dekaf2.nightly.report" );
+		CHECK ( LabelToName("org.dekaf2.nightly.report") == "org.dekaf2.nightly.report" );
+		CHECK ( LabelToName("org.dekaf2.")               == "org.dekaf2." );
+
+		for (KStringView sName : { "nightly-report", "net.example.report", "org.dekaf2.nightly.report", "a" })
+		{
+			INFO ( sName );
+			CHECK ( MakeLabel(LabelToName(MakeLabel(sName))) == MakeLabel(sName) );
+		}
+	}
 #endif
 }
 

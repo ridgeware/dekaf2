@@ -899,6 +899,14 @@ KJSON2::reference KJSON2::Element(size_type iElement) noexcept
 			// make this an array
 			*this = array();
 		}
+
+		if (iElement >= size() && iElement - size() >= iMaxArrayExpansion)
+		{
+			// the index may come from input, and the expansion fills the gap with null elements
+			kWarning("index {} is too far past the end of an array of {} elements", iElement, size());
+			return *this;
+		}
+
 		// expand array if necessary
 		return MakeRef(ToBase()[iElement]);
 	}
@@ -1197,6 +1205,7 @@ KJSON2::reference KJSON2::Select (StringViewT sSelector) noexcept
 
 #ifdef DEKAF2_REPEAT_CONSTEXPR_VARIABLE
 constexpr uint16_t KJSON2::iMaxJSONPointerDepth;
+constexpr KJSON2::size_type KJSON2::iMaxArrayExpansion;
 #endif
 
 } // end of DEKAF2_KJSON_NAMESPACE

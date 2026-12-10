@@ -918,7 +918,7 @@ public:
 	DEKAF2_NODISCARD
 	const_reference Element    (size_type   iElement)  const noexcept { return ConstElement(iElement); }
 
-	/// Selects the array index iElement, and returns a reference to the found json element. In case of unknown element inserts a new element, and returns a reference to this. Expands arrays if needed. If this json element is not an array, it is replaced by an empty array first. Does not throw.
+	/// Selects the array index iElement, and returns a reference to the found json element. In case of unknown element inserts a new element, and returns a reference to this. Expands arrays if needed, by at most iMaxArrayExpansion elements: an index further past the end returns a reference to this json element and changes nothing. If this json element is not an array, it is replaced by an empty array first. Does not throw.
 	DEKAF2_NODISCARD
 	reference       Element    (size_type   iElement)        noexcept;
 
@@ -1166,6 +1166,8 @@ public:
 private:
 
 	static constexpr uint16_t iMaxJSONPointerDepth = 1000;
+	// an index access expands an array by at most this many elements
+	static constexpr size_type iMaxArrayExpansion = 1024 * 1024;
 
 	// read an integer that is within the given limits, false if this is no such integer
 	bool GetUnsigned(uint64_t& iValue, uint64_t iMax) const noexcept;

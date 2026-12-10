@@ -1748,6 +1748,49 @@ TEST_CASE("KJSON2")
 		CHECK ( jObject.dump() == R"({"a":"b","count":8})" );
 	}
 
+	SECTION("index far past the end of an array")
+	{
+		// an index access fills a gap with null elements
+		KJSON2 jList = KJSON2::array();
+		jList[3] = 1;
+		CHECK ( jList.dump() == "[null,null,null,1]" );
+
+		// but not without limit: such an access returns the array itself and changes nothing
+		auto& jFar = jList[std::numeric_limits<std::size_t>::max()];
+		CHECK ( &jFar == &jList );
+		CHECK ( jList.size() == 4 );
+
+		auto& jFar2 = jList[std::size_t(1) << 40];
+		CHECK ( &jFar2 == &jList );
+		CHECK ( jList.size() == 4 );
+
+		// the next index after the end still appends
+		jList[4] = 2;
+		CHECK ( jList.dump() == "[null,null,null,1,2]" );
+
+		// the same through a json pointer
+		KJSON2 jDoc = kjson::Parse(R"({"list":[1,2]})");
+		auto& jSelected = jDoc.Select("/list/4611686018427387904");
+		CHECK ( &jSelected == &jDoc["list"] );
+		CHECK ( jDoc.dump() == R"({"list":[1,2]})" );
+
+		// a read never expanded
+		const KJSON2 jConst = jDoc;
+		CHECK ( jConst("list")(std::size_t(1) << 40).is_null() );
+		CHECK ( jConst("list").size() == 2 );
+
+		// and the functions for the base type
+		LJSON jBase = LJSON::array();
+		auto& jBaseFar = kjson::Select(jBase, std::size_t(1) << 40);
+		CHECK ( &jBaseFar == &jBase );
+		CHECK ( jBase.empty() );
+		kjson::Select(jBase, std::size_t(2)) = 1;
+		CHECK ( jBase.dump() == "[null,null,1]" );
+		auto& jBaseSelected = kjson::Select(jBase, "/4611686018427387904");
+		CHECK ( &jBaseSelected == &jBase );
+		CHECK ( jBase.size() == 3 );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

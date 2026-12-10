@@ -598,6 +598,23 @@ namespace {
 
 constexpr uint16_t iMaxJSONPointerDepth = 1000;
 
+// an index access expands an array by at most this many elements
+constexpr std::size_t iMaxArrayExpansion = 1024 * 1024;
+
+//-----------------------------------------------------------------------------
+// The index may come from input, and the expansion fills the gap with null elements
+bool IsWithinArrayExpansion(const LJSON& json, std::size_t iIndex) noexcept
+//-----------------------------------------------------------------------------
+{
+	if (iIndex >= json.size() && iIndex - json.size() >= iMaxArrayExpansion)
+	{
+		kWarning("index {} is too far past the end of an array of {} elements", iIndex, json.size());
+		return false;
+	}
+
+	return true;
+}
+
 //-----------------------------------------------------------------------------
 const LJSON& RecurseJSONPointer(const LJSON& json, KStringView sSelector, uint16_t iRecursions = 0)
 //-----------------------------------------------------------------------------
@@ -757,8 +774,15 @@ LJSON& RecurseJSONPointer(LJSON& json, KStringView sSelector, uint16_t iRecursio
 		}
 		else
 		{
+			auto iIndex = sSegment.UInt64();
+
+			if (!IsWithinArrayExpansion(json, iIndex))
+			{
+				return json;
+			}
+
 			// expand array if necessary
-			next = &json[sSegment.UInt64()];
+			next = &json[iIndex];
 		}
 	}
 	else
@@ -773,10 +797,18 @@ LJSON& RecurseJSONPointer(LJSON& json, KStringView sSelector, uint16_t iRecursio
 		}
 		else
 		{
+			auto iIndex = sSegment.UInt64();
+
 			// make this an array
 			json = LJSON::array();
+
+			if (!IsWithinArrayExpansion(json, iIndex))
+			{
+				return json;
+			}
+
 			// and create a new null object
-			next = &json[sSegment.UInt64()];
+			next = &json[iIndex];
 		}
 	}
 
@@ -895,6 +927,12 @@ LJSON& Select (LJSON& json, std::size_t iSelector) noexcept
 			// make this an array
 			json = LJSON::array();
 		}
+
+		if (!IsWithinArrayExpansion(json, iSelector))
+		{
+			return json;
+		}
+
 		// expand array if necessary
 		return json[iSelector];
 	}

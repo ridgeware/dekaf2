@@ -1722,6 +1722,32 @@ TEST_CASE("KJSON2")
 		CHECK ( jList.dump() == "[2,3]" );
 	}
 
+	SECTION("Increment and Decrement of a value that is not an object")
+	{
+		// a key can only be created in an object, any other value becomes one
+		KJSON2 jList = kjson::Parse("[1,2,3]");
+		kjson::Increment(jList, "count");
+		CHECK ( jList.dump() == R"({"count":1})" );
+
+		KJSON2 jString = "text";
+		kjson::Increment(jString, "count", 5);
+		CHECK ( jString.dump() == R"({"count":5})" );
+
+		KJSON2 jNumber = 42;
+		kjson::Decrement(jNumber, "count", 0);
+		CHECK ( jNumber.dump() == R"({"count":0})" );
+
+		KJSON2 jNull;
+		kjson::Increment(jNull, "count", 3);
+		kjson::Decrement(jNull, "count");
+		CHECK ( jNull.dump() == R"({"count":2})" );
+
+		// an object keeps its other keys
+		KJSON2 jObject = kjson::Parse(R"({"a":"b","count":7})");
+		kjson::Increment(jObject, "count");
+		CHECK ( jObject.dump() == R"({"a":"b","count":8})" );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

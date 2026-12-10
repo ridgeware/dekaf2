@@ -1014,6 +1014,12 @@ bool IsBoolean(const LJSON& json, KStringView sKey) noexcept
 void Increment(LJSON& json, KStringView sKey, uint64_t iAddMe) noexcept
 //-----------------------------------------------------------------------------
 {
+	if (!json.is_object())
+	{
+		// a key can only be created in an object: make this one, as the non-const Select() does
+		json = LJSON::object();
+	}
+
 	auto it = json.find(sKey);
 	if (DEKAF2_UNLIKELY((it == json.end()) || !it->is_number()))
 	{
@@ -1028,6 +1034,12 @@ void Increment(LJSON& json, KStringView sKey, uint64_t iAddMe) noexcept
 void Decrement(LJSON& json, KStringView sKey, uint64_t iSubstractMe) noexcept
 //-----------------------------------------------------------------------------
 {
+	if (!json.is_object())
+	{
+		// a key can only be created in an object: make this one, as the non-const Select() does
+		json = LJSON::object();
+	}
+
 	auto it = json.find(sKey);
 	if (DEKAF2_UNLIKELY((it == json.end()) || !it->is_number()))
 	{

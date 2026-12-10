@@ -705,6 +705,38 @@ public:
 	DEKAF2_NODISCARD_PEDANTIC
 	int64_t         Int64     (int64_t  iDefault)         const noexcept;
 
+	/// Returns an unsigned 32 bit integer value for this json element, converted and limited to the range of the type as by UInt64().
+	DEKAF2_NODISCARD_PEDANTIC
+	uint32_t        UInt32    ()                          const noexcept { return LimitTo  <uint32_t>(UInt64());                    }
+
+	/// Returns an unsigned 32 bit integer value for this json element, or iDefault if the value is outside of the range of the type or no number.
+	DEKAF2_NODISCARD_PEDANTIC
+	uint32_t        UInt32    (uint32_t iDefault)         const noexcept { return InRangeOr<uint32_t>(UInt64(iDefault), iDefault);  }
+
+	/// Returns a signed 32 bit integer value for this json element, converted and limited to the range of the type as by Int64().
+	DEKAF2_NODISCARD_PEDANTIC
+	int32_t         Int32     ()                          const noexcept { return LimitTo  <int32_t >(Int64 ());                    }
+
+	/// Returns a signed 32 bit integer value for this json element, or iDefault if the value is outside of the range of the type or no number.
+	DEKAF2_NODISCARD_PEDANTIC
+	int32_t         Int32     (int32_t  iDefault)         const noexcept { return InRangeOr<int32_t >(Int64 (iDefault), iDefault);  }
+
+	/// Returns an unsigned 16 bit integer value for this json element, converted and limited to the range of the type as by UInt64().
+	DEKAF2_NODISCARD_PEDANTIC
+	uint16_t        UInt16    ()                          const noexcept { return LimitTo  <uint16_t>(UInt64());                    }
+
+	/// Returns an unsigned 16 bit integer value for this json element, or iDefault if the value is outside of the range of the type or no number.
+	DEKAF2_NODISCARD_PEDANTIC
+	uint16_t        UInt16    (uint16_t iDefault)         const noexcept { return InRangeOr<uint16_t>(UInt64(iDefault), iDefault);  }
+
+	/// Returns a signed 16 bit integer value for this json element, converted and limited to the range of the type as by Int64().
+	DEKAF2_NODISCARD_PEDANTIC
+	int16_t         Int16     ()                          const noexcept { return LimitTo  <int16_t >(Int64 ());                    }
+
+	/// Returns a signed 16 bit integer value for this json element, or iDefault if the value is outside of the range of the type or no number.
+	DEKAF2_NODISCARD_PEDANTIC
+	int16_t         Int16     (int16_t  iDefault)         const noexcept { return InRangeOr<int16_t >(Int64 (iDefault), iDefault);  }
+
 	/// Returns a bool value for this json element. If the element was a number, float or string, the value will be converted.
 	/// For all other types, the parameter bDefault is returned (which defaults to false).
 	DEKAF2_NODISCARD_PEDANTIC
@@ -876,7 +908,7 @@ public:
 				std::negation< std::is_same    <ValueType, std::nullptr_t>                >
 			>::value
 		, int >::type = 0>
-	operator        ValueType  () const noexcept { return static_cast<ValueType>(UInt64()); }
+	operator        ValueType  () const noexcept { return LimitTo<ValueType>(UInt64()); }
 
 	template < typename ValueType,
 		typename std::enable_if <
@@ -889,7 +921,7 @@ public:
 				std::negation< std::is_same    <ValueType, std::nullptr_t>                >
 			>::value
 		, int >::type = 0>
-	operator        ValueType  () const noexcept { return static_cast<ValueType>(Int64()); }
+	operator        ValueType  () const noexcept { return LimitTo<ValueType>(Int64()); }
 
 	template < typename ValueType,
 		typename std::enable_if <
@@ -1181,6 +1213,43 @@ private:
 	static constexpr uint16_t iMaxJSONPointerDepth = 1000;
 	// an index access expands an array by at most this many elements
 	static constexpr size_type iMaxArrayExpansion = 1024 * 1024;
+
+	// limit a 64 bit integer to the range of the integer type Integer
+	template<typename Integer>
+	static constexpr Integer LimitTo(uint64_t iValue) noexcept
+	{
+		return iValue > static_cast<uint64_t>(std::numeric_limits<Integer>::max())
+			? std::numeric_limits<Integer>::max()
+			: static_cast<Integer>(iValue);
+	}
+
+	template<typename Integer>
+	static constexpr Integer LimitTo(int64_t iValue) noexcept
+	{
+		return iValue > static_cast<int64_t>(std::numeric_limits<Integer>::max())
+			? std::numeric_limits<Integer>::max()
+			: iValue < static_cast<int64_t>(std::numeric_limits<Integer>::min())
+				? std::numeric_limits<Integer>::min()
+				: static_cast<Integer>(iValue);
+	}
+
+	// return iDefault for a 64 bit integer outside of the range of the integer type Integer
+	template<typename Integer>
+	static constexpr Integer InRangeOr(uint64_t iValue, Integer iDefault) noexcept
+	{
+		return iValue > static_cast<uint64_t>(std::numeric_limits<Integer>::max())
+			? iDefault
+			: static_cast<Integer>(iValue);
+	}
+
+	template<typename Integer>
+	static constexpr Integer InRangeOr(int64_t iValue, Integer iDefault) noexcept
+	{
+		return (iValue > static_cast<int64_t>(std::numeric_limits<Integer>::max())
+		     || iValue < static_cast<int64_t>(std::numeric_limits<Integer>::min()))
+			? iDefault
+			: static_cast<Integer>(iValue);
+	}
 
 	// read an integer that is within the given limits, false if this is no such integer
 	bool GetUnsigned(uint64_t& iValue, uint64_t iMax) const noexcept;

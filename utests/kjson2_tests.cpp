@@ -1840,15 +1840,54 @@ TEST_CASE("KJSON2")
 		CHECK ( json("max"      ).UInt64() == std::numeric_limits<uint64_t>::max() );
 		CHECK ( json("max"      ).Int64 () == std::numeric_limits<int64_t >::max() );
 
+		CHECK ( json("ok"    ).UInt32() == 443 );
+		CHECK ( json("port"  ).UInt32() == 70000 );
+		CHECK ( json("big"   ).UInt32() == std::numeric_limits<uint32_t>::max() );
+		CHECK ( json("max"   ).UInt32() == std::numeric_limits<uint32_t>::max() );
+		CHECK ( json("neg"   ).UInt32() == 0 );
+		CHECK ( json("small" ).Int32 () == -70000 );
+		CHECK ( json("big"   ).Int32 () == std::numeric_limits<int32_t >::max() );
+		CHECK ( json("max"   ).Int32 () == std::numeric_limits<int32_t >::max() );
+
+		CHECK ( json("ok"    ).UInt16() == 443 );
+		CHECK ( json("port"  ).UInt16() == std::numeric_limits<uint16_t>::max() );
+		CHECK ( json("neg"   ).UInt16() == 0 );
+		CHECK ( json("float" ).UInt16() == std::numeric_limits<uint16_t>::max() );
+		CHECK ( json("string").UInt16() == std::numeric_limits<uint16_t>::max() );
+		CHECK ( json("ok"    ).Int16 () == 443 );
+		CHECK ( json("neg"   ).Int16 () == -1 );
+		CHECK ( json("port"  ).Int16 () == std::numeric_limits<int16_t >::max() );
+		CHECK ( json("small" ).Int16 () == std::numeric_limits<int16_t >::min() );
+
 		// what is no number is 0
 		CHECK ( json("text"   ).UInt64() == 0 );
 		CHECK ( json("missing").Int64 () == 0 );
+		CHECK ( json("text"   ).UInt16() == 0 );
+		CHECK ( json("missing").Int32 () == 0 );
 		CHECK ( json("over"   ).UInt64() == std::numeric_limits<uint64_t>::max() );
 		CHECK ( json("over"   ).Int64 () == std::numeric_limits<int64_t >::max() );
 		CHECK ( json("under"  ).Int64 () == std::numeric_limits<int64_t >::min() );
 		CHECK ( json("huge"   ).UInt64() == std::numeric_limits<uint64_t>::max() );
 
 		// with a default value: the default is returned for a value outside of the range, and for what is no number
+		CHECK ( json("ok"       ).UInt16(8080) == 443    );
+		CHECK ( json("port"     ).UInt16(8080) == 8080   );
+		CHECK ( json("port"     ).UInt16(0)    == 0      );
+		CHECK ( json("neg"      ).UInt16(8080) == 8080   );
+		CHECK ( json("float"    ).UInt16(8080) == 8080   );
+		CHECK ( json("string"   ).UInt16(8080) == 8080   );
+		CHECK ( json("text"     ).UInt16(8080) == 8080   );
+		CHECK ( json("missing"  ).UInt16(8080) == 8080   );
+		CHECK ( json("ok"       ).Int16 (-1)   == 443    );
+		CHECK ( json("neg"      ).Int16 (30)   == -1     );
+		CHECK ( json("port"     ).Int16 (-1)   == -1     );
+		CHECK ( json("small"    ).Int16 (30)   == 30     );
+		CHECK ( json("port"     ).UInt32(7)    == 70000  );
+		CHECK ( json("big"      ).UInt32(7)    == 7      );
+		CHECK ( json("neg"      ).UInt32(7)    == 7      );
+		CHECK ( json("small"    ).Int32 (30)   == -70000 );
+		CHECK ( json("big"      ).Int32 (-1)   == -1     );
+		CHECK ( json("missing"  ).Int32 (-3)   == -3     );
 		CHECK ( json("max"      ).UInt64(7)    == std::numeric_limits<uint64_t>::max() );
 		CHECK ( json("neg"      ).UInt64(7)    == 7      );
 		CHECK ( json("negstring").UInt64(7)    == 7      );
@@ -1862,7 +1901,26 @@ TEST_CASE("KJSON2")
 		CHECK ( json("huge"     ).Int64 (-1)   == -1     );
 		CHECK ( json("negstring").Int64 (7)    == -5     );
 		// a float within the range is cut off as before
+		CHECK ( json("frac"     ).UInt16(7)    == 3      );
 		CHECK ( json("frac"     ).Int64 (7)    == 3      );
+
+		// the implicit conversions follow the same rule
+		uint16_t u16 = json("port");
+		CHECK ( u16 == std::numeric_limits<uint16_t>::max() );
+		int16_t i16 = json("small");
+		CHECK ( i16 == std::numeric_limits<int16_t >::min() );
+		uint8_t u8 = json("ok");
+		CHECK ( u8  == std::numeric_limits<uint8_t >::max() );
+		int8_t i8 = json("neg");
+		CHECK ( i8 == -1 );
+		uint32_t u32 = json("neg");
+		CHECK ( u32 == 0 );
+		int i = json("big");
+		CHECK ( i == std::numeric_limits<int>::max() );
+		std::size_t iSize = json("max");
+		CHECK ( iSize == std::numeric_limits<std::size_t>::max() );
+		unsigned short iPort = json("ok");
+		CHECK ( iPort == 443 );
 	}
 
 	SECTION("integer of a string with a stale errno")

@@ -1877,6 +1877,7 @@ set(PUBLIC_HEADERS
 	source/data/json/kconfig.h
 	source/data/json/kjson.h
 	source/data/json/kjson2.h
+	source/data/json/kjsonsample.h
 	source/data/json/kjsonschema.h
 	source/data/json/kndjson.h
 	source/data/sql/krow.h
@@ -2191,6 +2192,7 @@ set (SOURCES
 	source/data/json/kconfig.cpp
 	source/data/json/kjson.cpp
 	source/data/json/kjson2.cpp
+	source/data/json/kjsonsample.cpp
 	source/data/json/kjsonschema.cpp
 	source/data/json/kndjson.cpp
 	source/data/sql/krow.cpp

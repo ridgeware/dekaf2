@@ -157,6 +157,7 @@
 #include <dekaf2/core/strings/kjoin.h>
 #include <dekaf2/data/json/kjson.h>
 #include <dekaf2/data/json/kjson2.h>
+#include <dekaf2/data/json/kjsonsample.h>
 #include <dekaf2/data/json/kjsonschema.h>
 #include <dekaf2/data/json/kndjson.h>
 #include <dekaf2/time/clock/kjuliandate.h>

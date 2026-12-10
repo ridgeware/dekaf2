@@ -2908,6 +2908,9 @@ if (DEKAF2_INSTALL_BIN)
 	add_executable(dekaf2project tools/dekaf2project.cpp)
 	target_link_libraries(dekaf2project dekaf2${DEKAF2_LINK_SHARED})
 
+	add_executable(kjsonschema tools/kjsonschema.cpp)
+	target_link_libraries(kjsonschema dekaf2${DEKAF2_LINK_SHARED})
+
 	add_executable(getentities EXCLUDE_FROM_ALL source/web/html/getentities.cpp)
 	target_link_libraries(getentities dekaf2${DEKAF2_LINK_SHARED})
 
@@ -3242,7 +3245,7 @@ endif() # DEKAF2_INSTALL_LIB
 
 if (DEKAF2_INSTALL_BIN)
 
-	install(TARGETS klog createdbc dekaf2project DESTINATION ${dekaf2_bin_dest})
+	install(TARGETS klog createdbc dekaf2project kjsonschema DESTINATION ${dekaf2_bin_dest})
 	if (DEKAF2_HAS_NCURSES)
 		install(TARGETS unixmenu DESTINATION ${dekaf2_bin_dest})
 	endif()
@@ -3329,6 +3332,7 @@ add_custom_target(uninstall
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/createdbc"
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/unixmenu"
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/dekaf2project"
+	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/kjsonschema"
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/mysql-newuser"
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/kport"
 	COMMAND "${CMAKE_COMMAND}" -E remove "${CMAKE_INSTALL_PREFIX}/${dekaf2_bin_dest}/my-ip-addr"

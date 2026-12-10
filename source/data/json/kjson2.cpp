@@ -114,29 +114,66 @@ bool IsUnsigned(const KJSON2::StringT& sUnsigned) noexcept
 }
 
 //-----------------------------------------------------------------------------
-bool ToInteger(const KJSON2::StringT& sInteger, uint64_t& Unsigned) noexcept
+// bInRange is false if the value is outside of the range of the integer - Unsigned is then the nearest limit of the range
+bool ToInteger(const KJSON2::StringT& sInteger, uint64_t& Unsigned, bool& bInRange) noexcept
 //-----------------------------------------------------------------------------
 {
+	bInRange = true;
 	if (sInteger.empty()) return false;
 	char* pos;
 	// some C libraries leave errno untouched if the string has no number
 	errno = 0;
 	Unsigned = std::strtoull(sInteger.c_str(), &pos, 10);
+	// strtoull() accepts a leading minus and negates the value - a negative value is below the range
+	auto iFirst = sInteger.find_first_not_of(" \t\n\v\f\r");
+	if (iFirst != KJSON2::StringT::npos && sInteger[iFirst] == '-')
+	{
+		bInRange = (Unsigned == 0);
+		Unsigned = 0;
+	}
 	// we DO want to return ULLONG_MAX in case of an overflow - hence we return true on errno == ERANGE
-	return (errno == ERANGE) || static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();
+	if (errno == ERANGE)
+	{
+		bInRange = false;
+		return true;
+	}
+	return static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();
 }
 
 //-----------------------------------------------------------------------------
-bool ToInteger(const KJSON2::StringT& sInteger, int64_t& Signed) noexcept
+bool ToInteger(const KJSON2::StringT& sInteger, uint64_t& Unsigned) noexcept
 //-----------------------------------------------------------------------------
 {
+	bool bInRange;
+	return ToInteger(sInteger, Unsigned, bInRange);
+}
+
+//-----------------------------------------------------------------------------
+// bInRange is false if the value is outside of the range of the integer - Signed is then the nearest limit of the range
+bool ToInteger(const KJSON2::StringT& sInteger, int64_t& Signed, bool& bInRange) noexcept
+//-----------------------------------------------------------------------------
+{
+	bInRange = true;
 	if (sInteger.empty()) return false;
 	char* pos;
 	// some C libraries leave errno untouched if the string has no number
 	errno = 0;
 	Signed = std::strtoll(sInteger.c_str(), &pos, 10);
 	// we DO want to return LLONG_MAX/LLONG_MIN in case of an overflow - hence we return true on errno == ERANGE
-	return (errno == ERANGE) || static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();
+	if (errno == ERANGE)
+	{
+		bInRange = false;
+		return true;
+	}
+	return static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();
+}
+
+//-----------------------------------------------------------------------------
+bool ToInteger(const KJSON2::StringT& sInteger, int64_t& Signed) noexcept
+//-----------------------------------------------------------------------------
+{
+	bool bInRange;
+	return ToInteger(sInteger, Signed, bInRange);
 }
 
 //-----------------------------------------------------------------------------
@@ -221,54 +258,156 @@ namespace {
 constexpr double s_dTwoPow63 = 9223372036854775808.0;
 constexpr double s_dTwoPow64 = 18446744073709551616.0;
 
+// the outcome of reading a json element as an integer
+enum class IntegerRead
+{
+	None,     // the element holds no number
+	Limited,  // the number is outside of the range of the integer, the value read is the nearest limit of the range
+	InRange   // the number is within the range of the integer
+};
+
 //-----------------------------------------------------------------------------
-// Converts a double into an unsigned integer. The conversion of a value outside of the
-// range of the integer is undefined behavior, therefore such a value becomes the nearest
-// limit of the range. NaN returns iDefault.
-uint64_t ToUInt64(double dValue, uint64_t iDefault) noexcept
+// Reads a json element as an unsigned integer, and converts a float or a string. iValue is 0 if
+// the element holds no number. The conversion of a float outside of the range of the integer is
+// undefined behavior, therefore the range is checked first.
+IntegerRead ReadUnsigned(const BasicJSON& json, uint64_t& iValue) noexcept
 //-----------------------------------------------------------------------------
 {
-	if (std::isnan(dValue))
+	iValue = 0;
+
+	if (json.is_number_unsigned())
 	{
-		return iDefault;
+		iValue = json.get<uint64_t>();
+
+		return IntegerRead::InRange;
 	}
 
-	if (dValue >= s_dTwoPow64)
+	if (json.is_number_integer())
 	{
-		return std::numeric_limits<uint64_t>::max();
+		auto iSigned = json.get<int64_t>();
+
+		if (iSigned < 0)
+		{
+			return IntegerRead::Limited;
+		}
+
+		iValue = static_cast<uint64_t>(iSigned);
+
+		return IntegerRead::InRange;
 	}
 
-	if (dValue <= -1.0)
+	if (json.is_number_float())
 	{
-		return 0;
+		auto dValue = json.get<double>();
+
+		if (std::isnan(dValue))
+		{
+			return IntegerRead::None;
+		}
+
+		if (dValue >= s_dTwoPow64)
+		{
+			iValue = std::numeric_limits<uint64_t>::max();
+
+			return IntegerRead::Limited;
+		}
+
+		if (dValue <= -1.0)
+		{
+			return IntegerRead::Limited;
+		}
+
+		iValue = static_cast<uint64_t>(dValue);
+
+		return IntegerRead::InRange;
 	}
 
-	return static_cast<uint64_t>(dValue);
+	if (json.is_string())
+	{
+		bool bInRange;
+
+		if (config::ToInteger(json.get_ref<const KJSON2::StringT&>(), iValue, bInRange))
+		{
+			return bInRange ? IntegerRead::InRange : IntegerRead::Limited;
+		}
+
+		iValue = 0;
+	}
+
+	return IntegerRead::None;
 }
 
 //-----------------------------------------------------------------------------
-// Converts a double into a signed integer. The conversion of a value outside of the
-// range of the integer is undefined behavior, therefore such a value becomes the nearest
-// limit of the range. NaN returns iDefault.
-int64_t ToInt64(double dValue, int64_t iDefault) noexcept
+// Reads a json element as a signed integer, in the same way as ReadUnsigned()
+IntegerRead ReadSigned(const BasicJSON& json, int64_t& iValue) noexcept
 //-----------------------------------------------------------------------------
 {
-	if (std::isnan(dValue))
+	iValue = 0;
+
+	if (json.is_number_unsigned())
 	{
-		return iDefault;
+		auto iUnsigned = json.get<uint64_t>();
+
+		if (iUnsigned > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+		{
+			iValue = std::numeric_limits<int64_t>::max();
+
+			return IntegerRead::Limited;
+		}
+
+		iValue = static_cast<int64_t>(iUnsigned);
+
+		return IntegerRead::InRange;
 	}
 
-	if (dValue >= s_dTwoPow63)
+	if (json.is_number_integer())
 	{
-		return std::numeric_limits<int64_t>::max();
+		iValue = json.get<int64_t>();
+
+		return IntegerRead::InRange;
 	}
 
-	if (dValue < -s_dTwoPow63)
+	if (json.is_number_float())
 	{
-		return std::numeric_limits<int64_t>::min();
+		auto dValue = json.get<double>();
+
+		if (std::isnan(dValue))
+		{
+			return IntegerRead::None;
+		}
+
+		if (dValue >= s_dTwoPow63)
+		{
+			iValue = std::numeric_limits<int64_t>::max();
+
+			return IntegerRead::Limited;
+		}
+
+		if (dValue < -s_dTwoPow63)
+		{
+			iValue = std::numeric_limits<int64_t>::min();
+
+			return IntegerRead::Limited;
+		}
+
+		iValue = static_cast<int64_t>(dValue);
+
+		return IntegerRead::InRange;
 	}
 
-	return static_cast<int64_t>(dValue);
+	if (json.is_string())
+	{
+		bool bInRange;
+
+		if (config::ToInteger(json.get_ref<const KJSON2::StringT&>(), iValue, bInRange))
+		{
+			return bInRange ? IntegerRead::InRange : IntegerRead::Limited;
+		}
+
+		iValue = 0;
+	}
+
+	return IntegerRead::None;
 }
 
 } // end of anonymous namespace
@@ -477,59 +616,46 @@ KJSON2::StringT KJSON2::Print(StringViewT sDefault, bool bSerializeAll) const
 } // Print
 
 //-----------------------------------------------------------------------------
+uint64_t KJSON2::UInt64() const noexcept
+//-----------------------------------------------------------------------------
+{
+	uint64_t iValue;
+
+	ReadUnsigned(ToBase(), iValue);
+
+	return iValue;
+
+} // UInt64
+
+//-----------------------------------------------------------------------------
 uint64_t KJSON2::UInt64(uint64_t iDefault) const noexcept
 //-----------------------------------------------------------------------------
 {
-	if (is_number_integer())
-	{
-		return base::get<uint64_t>();
-	}
+	uint64_t iValue;
 
-	if (is_number_float())
-	{
-		return ToUInt64(base::get<double>(), iDefault);
-	}
-	else if (is_string())
-	{
-		auto& sInteger = base::get_ref<const KJSON2::StringT&>();
-
-		uint64_t iInteger;
-
-		if (config::ToInteger(sInteger, iInteger))
-		{
-			return iInteger;
-		}
-	}
-
-	return iDefault;
+	return ReadUnsigned(ToBase(), iValue) == IntegerRead::InRange ? iValue : iDefault;
 
 } // UInt64
+
+//-----------------------------------------------------------------------------
+int64_t KJSON2::Int64() const noexcept
+//-----------------------------------------------------------------------------
+{
+	int64_t iValue;
+
+	ReadSigned(ToBase(), iValue);
+
+	return iValue;
+
+} // Int64
 
 //-----------------------------------------------------------------------------
 int64_t KJSON2::Int64(int64_t iDefault) const noexcept
 //-----------------------------------------------------------------------------
 {
-	if (is_number_integer())
-	{
-		return base::get<int64_t>();
-	}
-	else if (is_number_float())
-	{
-		return ToInt64(base::get<double>(), iDefault);
-	}
-	else if (is_string())
-	{
-		auto& sInteger = base::get_ref<const KJSON2::StringT&>();
+	int64_t iValue;
 
-		int64_t iInteger;
-
-		if (config::ToInteger(sInteger, iInteger))
-		{
-			return iInteger;
-		}
-	}
-
-	return iDefault;
+	return ReadSigned(ToBase(), iValue) == IntegerRead::InRange ? iValue : iDefault;
 
 } // Int64
 

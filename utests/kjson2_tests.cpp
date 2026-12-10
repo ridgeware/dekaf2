@@ -677,7 +677,7 @@ TEST_CASE("KJSON2")
 		json["val2"] = std::numeric_limits<uint64_t>::max();
 		CHECK ( json["val2"]          == std::numeric_limits<uint64_t>::max() );
 		CHECK ( json["val2"].UInt64() == std::numeric_limits<uint64_t>::max() );
-		CHECK ( json["val2"].Int64()  == static_cast<int64_t>(std::numeric_limits<uint64_t>::max()) );
+		CHECK ( json["val2"].Int64()  == std::numeric_limits<int64_t >::max() );
 		CHECK ( json["val2"].UInt64() == std::numeric_limits<uint64_t>::max() );
 	}
 
@@ -1822,6 +1822,47 @@ TEST_CASE("KJSON2")
 		CHECK ( json("neg") == 1 );
 		kjson::Increment(json, "tiny", 7);
 		CHECK ( json("tiny") == 7 );
+	}
+
+	SECTION("integers limited to the range of the type")
+	{
+		const KJSON2 json = kjson::Parse(R"({
+			"neg": -1, "small": -70000, "ok": 443, "port": 70000, "big": 5000000000, "max": 18446744073709551615,
+			"float": 70000.5, "string": "70000", "negstring": "-5", "text": "abc", "frac": 3.7, "huge": 1e300,
+			"over": "99999999999999999999", "under": "-99999999999999999999"
+		})");
+
+		// a value outside of the range becomes the nearest limit
+		CHECK ( json("neg"      ).UInt64() == 0 );
+		CHECK ( json("small"    ).UInt64() == 0 );
+		CHECK ( json("negstring").UInt64() == 0 );
+		CHECK ( json("negstring").Int64 () == -5 );
+		CHECK ( json("max"      ).UInt64() == std::numeric_limits<uint64_t>::max() );
+		CHECK ( json("max"      ).Int64 () == std::numeric_limits<int64_t >::max() );
+
+		// what is no number is 0
+		CHECK ( json("text"   ).UInt64() == 0 );
+		CHECK ( json("missing").Int64 () == 0 );
+		CHECK ( json("over"   ).UInt64() == std::numeric_limits<uint64_t>::max() );
+		CHECK ( json("over"   ).Int64 () == std::numeric_limits<int64_t >::max() );
+		CHECK ( json("under"  ).Int64 () == std::numeric_limits<int64_t >::min() );
+		CHECK ( json("huge"   ).UInt64() == std::numeric_limits<uint64_t>::max() );
+
+		// with a default value: the default is returned for a value outside of the range, and for what is no number
+		CHECK ( json("max"      ).UInt64(7)    == std::numeric_limits<uint64_t>::max() );
+		CHECK ( json("neg"      ).UInt64(7)    == 7      );
+		CHECK ( json("negstring").UInt64(7)    == 7      );
+		CHECK ( json("over"     ).UInt64(7)    == 7      );
+		CHECK ( json("huge"     ).UInt64(7)    == 7      );
+		CHECK ( json("text"     ).UInt64(7)    == 7      );
+		CHECK ( json("neg"      ).Int64 (7)    == -1     );
+		CHECK ( json("max"      ).Int64 (-1)   == -1     );
+		CHECK ( json("over"     ).Int64 (-1)   == -1     );
+		CHECK ( json("under"    ).Int64 (30)   == 30     );
+		CHECK ( json("huge"     ).Int64 (-1)   == -1     );
+		CHECK ( json("negstring").Int64 (7)    == -5     );
+		// a float within the range is cut off as before
+		CHECK ( json("frac"     ).Int64 (7)    == 3      );
 	}
 
 	SECTION("integer of a string with a stale errno")

@@ -391,15 +391,22 @@ const KString s_sEmpty;
 const LJSON   s_oEmpty;
 
 //-----------------------------------------------------------------------------
-// Reads a json number as an unsigned integer. The conversion of a float outside of the
-// range of the integer is undefined behavior, therefore such a value becomes the nearest
-// limit of the range, and NaN becomes 0.
+// Reads a json number as an unsigned integer. A value outside of the range of the integer
+// becomes the nearest limit of the range, and NaN becomes 0. For a float the conversion of
+// such a value is undefined behavior.
 uint64_t NumberToUInt64(const LJSON& json) noexcept
 //-----------------------------------------------------------------------------
 {
-	if (!json.is_number_float())
+	if (json.is_number_unsigned())
 	{
 		return json.get<uint64_t>();
+	}
+
+	if (!json.is_number_float())
+	{
+		auto iSigned = json.get<int64_t>();
+
+		return iSigned < 0 ? 0 : static_cast<uint64_t>(iSigned);
 	}
 
 	auto dValue = json.get<double>();
@@ -419,10 +426,18 @@ uint64_t NumberToUInt64(const LJSON& json) noexcept
 }
 
 //-----------------------------------------------------------------------------
-// Reads a json number as a signed integer, with the same rule for a float outside of the range
+// Reads a json number as a signed integer, with the same rule for a value outside of the range
 int64_t NumberToInt64(const LJSON& json) noexcept
 //-----------------------------------------------------------------------------
 {
+	if (json.is_number_unsigned())
+	{
+		auto iUnsigned = json.get<uint64_t>();
+		auto iMax      = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+
+		return iUnsigned > iMax ? std::numeric_limits<int64_t>::max() : static_cast<int64_t>(iUnsigned);
+	}
+
 	if (!json.is_number_float())
 	{
 		return json.get<int64_t>();

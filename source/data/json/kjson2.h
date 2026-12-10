@@ -682,15 +682,28 @@ public:
 	DEKAF2_NODISCARD
 	StringT         CopyString (StringViewT sDefault = StringViewT{}) const { return Print(sDefault, false); }
 
+	// The integer accessors come in two forms. Without an argument, a value outside of the range of the type becomes the nearest limit
+	// of the range, and what is no number becomes 0. With a default value, the default is returned for both.
+
 	/// Returns an unsigned 64 bit integer value for this json element. If the element was a float or string, the value will be converted.
-	/// For all other types, the parameter iDefault is returned (which defaults to 0).
+	/// A value outside of the range of the type, like a negative one, becomes the nearest limit of the range. For all other types, 0 is returned.
 	DEKAF2_NODISCARD_PEDANTIC
-	uint64_t        UInt64    (uint64_t iDefault = 0)     const noexcept;
+	uint64_t        UInt64    ()                          const noexcept;
+
+	/// Returns an unsigned 64 bit integer value for this json element. If the element was a float or string, the value will be converted.
+	/// For a value outside of the range of the type, like a negative one, and for all other types, the parameter iDefault is returned.
+	DEKAF2_NODISCARD_PEDANTIC
+	uint64_t        UInt64    (uint64_t iDefault)         const noexcept;
 
 	/// Returns a signed 64 bit integer value for this json element. If the element was a float or string, the value will be converted.
-	/// For all other types, the parameter iDefault is returned (which defaults to 0).
+	/// A value outside of the range of the type becomes the nearest limit of the range. For all other types, 0 is returned.
 	DEKAF2_NODISCARD_PEDANTIC
-	int64_t         Int64     (int64_t  iDefault = 0)     const noexcept;
+	int64_t         Int64     ()                          const noexcept;
+
+	/// Returns a signed 64 bit integer value for this json element. If the element was a float or string, the value will be converted.
+	/// For a value outside of the range of the type, and for all other types, the parameter iDefault is returned.
+	DEKAF2_NODISCARD_PEDANTIC
+	int64_t         Int64     (int64_t  iDefault)         const noexcept;
 
 	/// Returns a bool value for this json element. If the element was a number, float or string, the value will be converted.
 	/// For all other types, the parameter bDefault is returned (which defaults to false).

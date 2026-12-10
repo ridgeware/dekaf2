@@ -702,7 +702,8 @@ public:
 	DEKAF2_NODISCARD
 	StringT         Print     (StringViewT sDefault = StringViewT{}, bool bSerializeAll = true) const;
 
-	///Returns true if the json element exists, else false. Does not throw.
+	///Returns true if the json element exists, else false. An element with the value null does not exist in this sense: Exists() cannot distinguish
+	/// between a key with the value null and a missing key. To find out, ask the object with contains(). Does not throw.
 	DEKAF2_NODISCARD_PEDANTIC
 	bool            Exists     () const noexcept { return is_null() == false; }
 
@@ -977,6 +978,10 @@ public:
 	const_iterator  find        (StringViewT sWhat) const { return base::find(sWhat);      }
 	DEKAF2_NODISCARD
 	iterator        find        (StringViewT sWhat)       { return base::find(sWhat);      }
+
+	// Iteration: an array yields its elements and an object its values, null yields nothing. A boolean, a number or a string is iterated
+	// as if it were an array with itself as the single element - a loop over a value that should be an array, but is a single string,
+	// therefore runs once with that string. Iterate over Array() to run the loop for an array only.
 	DEKAF2_NODISCARD_PEDANTIC
 	const_iterator  begin       ()         const noexcept { return cbegin();               }
 	DEKAF2_NODISCARD_PEDANTIC

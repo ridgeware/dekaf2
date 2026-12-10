@@ -1557,6 +1557,147 @@ TEST_CASE("KJSON2")
 		CHECK ( jBig.Float() == 18446744073709551616.0 );
 	}
 
+	SECTION("Get")
+	{
+		const KJSON2 json = kjson::Parse(R"({
+			"bool": true, "zero": 0, "int": 42, "neg": -42, "big": 18446744073709551615, "float": 1.5,
+			"whole": 3.0, "exp": 1e3, "huge": 1e300, "string": "text", "number": "42", "null": null,
+			"list": [1], "object": {}
+		})");
+
+		// booleans: nothing converts into one
+		bool b { false };
+		CHECK ( json("bool").Get(b) );
+		CHECK ( b == true );
+		CHECK_FALSE ( json("int"    ).Get(b) );
+		CHECK_FALSE ( json("zero"   ).Get(b) );
+		CHECK_FALSE ( json("string" ).Get(b) );
+		CHECK_FALSE ( json("null"   ).Get(b) );
+		CHECK_FALSE ( json("missing").Get(b) );
+		CHECK ( b == true );
+
+		// integers
+		int i { 7 };
+		CHECK ( json("int").Get(i) );
+		CHECK ( i == 42 );
+		CHECK ( json("neg").Get(i) );
+		CHECK ( i == -42 );
+		// an integer in floating point notation
+		CHECK ( json("whole").Get(i) );
+		CHECK ( i == 3 );
+		CHECK ( json("exp").Get(i) );
+		CHECK ( i == 1000 );
+		// all of these leave the value as it was
+		CHECK_FALSE ( json("float"  ).Get(i) );
+		CHECK_FALSE ( json("big"    ).Get(i) );
+		CHECK_FALSE ( json("huge"   ).Get(i) );
+		CHECK_FALSE ( json("bool"   ).Get(i) );
+		CHECK_FALSE ( json("number" ).Get(i) );
+		CHECK_FALSE ( json("null"   ).Get(i) );
+		CHECK_FALSE ( json("list"   ).Get(i) );
+		CHECK_FALSE ( json("object" ).Get(i) );
+		CHECK_FALSE ( json("missing").Get(i) );
+		CHECK ( i == 1000 );
+
+		// the value has to fit into the type
+		uint64_t u64 { 0 };
+		CHECK ( json("big").Get(u64) );
+		CHECK ( u64 == std::numeric_limits<uint64_t>::max() );
+		CHECK_FALSE ( json("neg" ).Get(u64) );
+		CHECK_FALSE ( json("huge").Get(u64) );
+		CHECK ( u64 == std::numeric_limits<uint64_t>::max() );
+
+		int64_t i64 { 0 };
+		CHECK_FALSE ( json("big").Get(i64) );
+		CHECK ( json("neg").Get(i64) );
+		CHECK ( i64 == -42 );
+
+		uint8_t u8 { 0 };
+		CHECK ( json("int").Get(u8) );
+		CHECK ( u8 == 42 );
+		CHECK_FALSE ( json("exp").Get(u8) );
+		CHECK_FALSE ( json("neg").Get(u8) );
+		CHECK ( u8 == 42 );
+
+		int8_t i8 { 0 };
+		CHECK ( json("neg").Get(i8) );
+		CHECK ( i8 == -42 );
+		CHECK_FALSE ( json("exp").Get(i8) );
+
+		uint16_t u16 { 0 };
+		CHECK ( json("exp").Get(u16) );
+		CHECK ( u16 == 1000 );
+
+		std::size_t iSize { 0 };
+		CHECK ( json("int").Get(iSize) );
+		CHECK ( iSize == 42 );
+
+		// numbers: every number is one, a string with a number is not
+		double d { 0.0 };
+		CHECK ( json("float").Get(d) );
+		CHECK ( d == 1.5 );
+		CHECK ( json("neg").Get(d) );
+		CHECK ( d == -42.0 );
+		CHECK ( json("big").Get(d) );
+		CHECK ( d == 18446744073709551616.0 );
+		CHECK ( json("huge").Get(d) );
+		CHECK ( d == 1e300 );
+		CHECK_FALSE ( json("number").Get(d) );
+		CHECK_FALSE ( json("bool"  ).Get(d) );
+		CHECK_FALSE ( json("null"  ).Get(d) );
+		CHECK ( d == 1e300 );
+
+		float f { 0.0f };
+		CHECK ( json("float").Get(f) );
+		CHECK ( f == 1.5f );
+		CHECK_FALSE ( json("huge").Get(f) );
+		CHECK ( f == 1.5f );
+
+		// strings: a number does not convert into one
+		KString s { "old" };
+		CHECK ( json("string").Get(s) );
+		CHECK ( s == "text" );
+		CHECK ( json("number").Get(s) );
+		CHECK ( s == "42" );
+		CHECK_FALSE ( json("int"    ).Get(s) );
+		CHECK_FALSE ( json("bool"   ).Get(s) );
+		CHECK_FALSE ( json("null"   ).Get(s) );
+		CHECK_FALSE ( json("missing").Get(s) );
+		CHECK ( s == "42" );
+
+		KStringView sv { "old" };
+		CHECK ( json("string").Get(sv) );
+		CHECK ( sv == "text" );
+		CHECK_FALSE ( json("int").Get(sv) );
+		CHECK ( sv == "text" );
+
+		KStringViewZ svz { "old" };
+		CHECK ( json("string").Get(svz) );
+		CHECK ( svz == "text" );
+		CHECK_FALSE ( json("int").Get(svz) );
+
+		std::string ss { "old" };
+		CHECK ( json("string").Get(ss) );
+		CHECK ( ss == "text" );
+		CHECK_FALSE ( json("int").Get(ss) );
+		CHECK ( ss == "text" );
+
+		// a read never changes the json, also not through a non-const object
+		KJSON2 jMutable = json;
+		CHECK_FALSE ( jMutable("int"    ).Get(s) );
+		CHECK_FALSE ( jMutable("missing").Get(i) );
+		CHECK ( jMutable == json );
+
+		// an integer that was assigned, not parsed
+		KJSON2 jAssigned = 5;
+		CHECK ( jAssigned.Get(u8) );
+		CHECK ( u8 == 5 );
+		jAssigned = -5;
+		CHECK_FALSE ( jAssigned.Get(u8) );
+		CHECK ( jAssigned.Get(i8) );
+		CHECK ( i8 == -5 );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

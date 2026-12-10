@@ -54,6 +54,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <cmath>
+#include <cfloat>
 #include <limits>
 
 namespace DEKAF2_KJSON_NAMESPACE {
@@ -580,6 +581,224 @@ double KJSON2::Float(double dDefault) const noexcept
 	return dDefault;
 
 } // Float
+
+//-----------------------------------------------------------------------------
+bool KJSON2::GetUnsigned(uint64_t& iValue, uint64_t iMax) const noexcept
+//-----------------------------------------------------------------------------
+{
+	uint64_t iFound;
+
+	if (is_number_unsigned())
+	{
+		iFound = base::get<uint64_t>();
+	}
+	else if (is_number_integer())
+	{
+		auto iSigned = base::get<int64_t>();
+
+		if (iSigned < 0)
+		{
+			return false;
+		}
+
+		iFound = static_cast<uint64_t>(iSigned);
+	}
+	else if (is_number_float())
+	{
+		auto dFound = base::get<double>();
+
+		// an integer in floating point notation, like 1.0 or 1e3 (the first test fails for NaN)
+		if (!(dFound >= 0.0 && dFound < s_dTwoPow64) || dFound != std::trunc(dFound))
+		{
+			return false;
+		}
+
+		iFound = static_cast<uint64_t>(dFound);
+	}
+	else
+	{
+		return false;
+	}
+
+	if (iFound > iMax)
+	{
+		return false;
+	}
+
+	iValue = iFound;
+
+	return true;
+
+} // GetUnsigned
+
+//-----------------------------------------------------------------------------
+bool KJSON2::GetSigned(int64_t& iValue, int64_t iMin, int64_t iMax) const noexcept
+//-----------------------------------------------------------------------------
+{
+	int64_t iFound;
+
+	if (is_number_unsigned())
+	{
+		auto iUnsigned = base::get<uint64_t>();
+
+		if (iUnsigned > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+		{
+			return false;
+		}
+
+		iFound = static_cast<int64_t>(iUnsigned);
+	}
+	else if (is_number_integer())
+	{
+		iFound = base::get<int64_t>();
+	}
+	else if (is_number_float())
+	{
+		auto dFound = base::get<double>();
+
+		// an integer in floating point notation, like 1.0 or 1e3 (the first test fails for NaN)
+		if (!(dFound >= -s_dTwoPow63 && dFound < s_dTwoPow63) || dFound != std::trunc(dFound))
+		{
+			return false;
+		}
+
+		iFound = static_cast<int64_t>(dFound);
+	}
+	else
+	{
+		return false;
+	}
+
+	if (iFound < iMin || iFound > iMax)
+	{
+		return false;
+	}
+
+	iValue = iFound;
+
+	return true;
+
+} // GetSigned
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(bool& bValue) const noexcept
+//-----------------------------------------------------------------------------
+{
+	if (!is_boolean())
+	{
+		return false;
+	}
+
+	bValue = base::get<bool>();
+
+	return true;
+
+} // Get
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(double& dValue) const noexcept
+//-----------------------------------------------------------------------------
+{
+	if (is_number_float())
+	{
+		dValue = base::get<double>();
+	}
+	else if (is_number_unsigned())
+	{
+		dValue = static_cast<double>(base::get<uint64_t>());
+	}
+	else if (is_number_integer())
+	{
+		dValue = static_cast<double>(base::get<int64_t>());
+	}
+	else
+	{
+		return false;
+	}
+
+	return true;
+
+} // Get
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(float& fValue) const noexcept
+//-----------------------------------------------------------------------------
+{
+	double dValue;
+
+	// a finite double outside of the range of a float has no float value
+	if (!Get(dValue) || (std::isfinite(dValue) && std::fabs(dValue) > FLT_MAX))
+	{
+		return false;
+	}
+
+	fValue = static_cast<float>(dValue);
+
+	return true;
+
+} // Get
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(StringT& sValue) const
+//-----------------------------------------------------------------------------
+{
+	if (!is_string())
+	{
+		return false;
+	}
+
+	sValue = base::get_ref<const StringT&>();
+
+	return true;
+
+} // Get
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(StringViewT& sValue) const noexcept
+//-----------------------------------------------------------------------------
+{
+	if (!is_string())
+	{
+		return false;
+	}
+
+	sValue = base::get_ref<const StringT&>();
+
+	return true;
+
+} // Get
+
+#ifdef DEKAF2
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(KStringViewZ& sValue) const noexcept
+//-----------------------------------------------------------------------------
+{
+	if (!is_string())
+	{
+		return false;
+	}
+
+	sValue = base::get_ref<const StringT&>();
+
+	return true;
+
+} // Get
+
+//-----------------------------------------------------------------------------
+bool KJSON2::Get(std::string& sValue) const
+//-----------------------------------------------------------------------------
+{
+	if (!is_string())
+	{
+		return false;
+	}
+
+	sValue = base::get_ref<const StringT&>().ToStdString();
+
+	return true;
+
+} // Get
+#endif
 
 //-----------------------------------------------------------------------------
 KJSON2::const_reference	KJSON2::ConstElement(StringViewT sElement) const noexcept

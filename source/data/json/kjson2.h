@@ -80,6 +80,10 @@
 	#include <nlohmann/json.hpp>
 #endif
 
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+
 #ifndef DEKAF2_KJSON_ALLOW_IMPLICIT_CONVERSION_IN_PLACE
 	#define DEKAF2_KJSON_ALLOW_IMPLICIT_CONVERSION_IN_PLACE 1
 #endif
@@ -707,6 +711,92 @@ public:
 	DEKAF2_NODISCARD_PEDANTIC
 	bool            Exists     () const noexcept { return is_null() == false; }
 
+	// strict reads: Get() copies the value into its argument only if this json element has the matching type, and never converts between
+	// types as the explicit conversions above do. It returns false and leaves the argument unchanged otherwise. This tells a missing or
+	// mistyped value from a real one, which a default value cannot.
+
+	/// Reads a boolean. Returns false, and leaves bValue unchanged, if this json element is not a boolean.
+	DEKAF2_NODISCARD
+	bool            Get        (bool&        bValue) const noexcept;
+
+	/// Reads a number. Returns false, and leaves dValue unchanged, if this json element is not a number.
+	DEKAF2_NODISCARD
+	bool            Get        (double&      dValue) const noexcept;
+
+	/// Reads a number. Returns false, and leaves fValue unchanged, if this json element is not a number, or if the number is out of the range of a float.
+	DEKAF2_NODISCARD
+	bool            Get        (float&       fValue) const noexcept;
+
+	/// Reads a string. Returns false, and leaves sValue unchanged, if this json element is not a string.
+	DEKAF2_NODISCARD
+	bool            Get        (StringT&     sValue) const;
+
+	/// Reads a string as a view into this json element. Returns false, and leaves sValue unchanged, if this json element is not a string.
+	DEKAF2_NODISCARD
+	bool            Get        (StringViewT& sValue) const noexcept;
+
+#ifdef DEKAF2
+	/// Reads a string as a view into this json element. Returns false, and leaves sValue unchanged, if this json element is not a string.
+	DEKAF2_NODISCARD
+	bool            Get        (KStringViewZ& sValue) const noexcept;
+
+	/// Reads a string. Returns false, and leaves sValue unchanged, if this json element is not a string.
+	DEKAF2_NODISCARD
+	bool            Get        (std::string& sValue) const;
+#endif
+
+	/// Reads an unsigned integer. Returns false, and leaves Value unchanged, if this json element is not an integer, or if the integer is negative
+	/// or does not fit into the type of Value. An integer in floating point notation, like 1.0 or 1e3, is an integer.
+	template < typename ValueType,
+		typename std::enable_if <
+			std::conjunction <
+							   std::is_integral<ValueType>,
+							   std::is_unsigned<ValueType>,
+				std::negation< std::is_same    <ValueType, std::remove_cv<bool>::type>    >,
+				std::negation< std::is_same    <ValueType, typename string_t::value_type> >
+			>::value
+		, int >::type = 0>
+	DEKAF2_NODISCARD
+	bool            Get        (ValueType& Value) const noexcept
+	{
+		uint64_t iValue;
+
+		if (!GetUnsigned(iValue, std::numeric_limits<ValueType>::max()))
+		{
+			return false;
+		}
+
+		Value = static_cast<ValueType>(iValue);
+
+		return true;
+	}
+
+	/// Reads a signed integer. Returns false, and leaves Value unchanged, if this json element is not an integer, or if the integer does not fit
+	/// into the type of Value. An integer in floating point notation, like 1.0 or 1e3, is an integer.
+	template < typename ValueType,
+		typename std::enable_if <
+			std::conjunction <
+							   std::is_integral<ValueType>,
+				std::negation< std::is_unsigned<ValueType>                                >,
+				std::negation< std::is_same    <ValueType, std::remove_cv<bool>::type>    >,
+				std::negation< std::is_same    <ValueType, typename string_t::value_type> >
+			>::value
+		, int >::type = 0>
+	DEKAF2_NODISCARD
+	bool            Get        (ValueType& Value) const noexcept
+	{
+		int64_t iValue;
+
+		if (!GetSigned(iValue, std::numeric_limits<ValueType>::min(), std::numeric_limits<ValueType>::max()))
+		{
+			return false;
+		}
+
+		Value = static_cast<ValueType>(iValue);
+
+		return true;
+	}
+
 	// unfortunately, C++ does not allow an implicit conversion to a private base class,
 	// therefore we have to declare it as a named method here (and force it manually
 	// wherever needed)
@@ -1075,6 +1165,10 @@ public:
 private:
 
 	static constexpr uint16_t iMaxJSONPointerDepth = 1000;
+
+	// read an integer that is within the given limits, false if this is no such integer
+	bool GetUnsigned(uint64_t& iValue, uint64_t iMax) const noexcept;
+	bool GetSigned  (int64_t&  iValue, int64_t iMin, int64_t iMax) const noexcept;
 
 	static const_reference RecurseJSONPointer(const_reference json, StringViewT sSelector, uint16_t iRecursions = 0);
 	static       reference RecurseJSONPointer(      reference json, StringViewT sSelector, uint16_t iRecursions = 0);

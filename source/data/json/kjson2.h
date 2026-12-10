@@ -1003,15 +1003,16 @@ public:
 	DEKAF2_NODISCARD_PEDANTIC
 	const_reverse_iterator  crend   ()     const noexcept { return base::crend();          }
 
-	// checked front/back
+	// checked front/back: an empty array or object, and null, have no first or last element -
+	// the const overloads then return a reference to an empty json element, the others to this
 	DEKAF2_NODISCARD_PEDANTIC
-	const_reference	front       ()         const noexcept { try { return MakeRef(base::front()); } catch (const exception& e) { return s_oEmpty; } }
+	const_reference	front       ()         const noexcept { return empty() ? s_oEmpty : MakeRef(base::front()); }
 	DEKAF2_NODISCARD_PEDANTIC
-	reference       front       ()               noexcept { try { return MakeRef(base::front()); } catch (const exception& e) { return *this;    } }
+	reference       front       ()               noexcept { return empty() ? *this    : MakeRef(base::front()); }
 	DEKAF2_NODISCARD_PEDANTIC
-	const_reference	back        ()         const noexcept { try { return MakeRef(base::back ()); } catch (const exception& e) { return s_oEmpty; } }
+	const_reference	back        ()         const noexcept { return empty() ? s_oEmpty : MakeRef(base::back ()); }
 	DEKAF2_NODISCARD_PEDANTIC
-	reference       back        ()               noexcept { try { return MakeRef(base::back ()); } catch (const exception& e) { return *this;    } }
+	reference       back        ()               noexcept { return empty() ? *this    : MakeRef(base::back ()); }
 
 	/// Clears the content - does not reset the content type though, so beware when having an array, clearing, and adding an object..
 	/// It will be added to an array, whereas it would have been merged when the type would have been object.

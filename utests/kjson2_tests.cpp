@@ -1495,6 +1495,41 @@ TEST_CASE("KJSON2")
 		}
 	}
 
+	SECTION("front and back of empty containers")
+	{
+		// an empty array or object, and null, have no first or last element
+		const KJSON2 jConst = kjson::Parse(R"({ "list": [], "object": {}, "null": null, "string": "x", "filled": [1, 2, 3] })");
+
+		CHECK ( jConst("list"  ).front().is_null() );
+		CHECK ( jConst("list"  ).back ().is_null() );
+		CHECK ( jConst("object").front().is_null() );
+		CHECK ( jConst("object").back ().is_null() );
+		CHECK ( jConst("null"  ).front().is_null() );
+		CHECK ( jConst("null"  ).back ().is_null() );
+		CHECK ( jConst("missing").front().is_null() );
+		// a primitive is its own first and last element
+		CHECK ( jConst("string").front() == "x" );
+		CHECK ( jConst("string").back () == "x" );
+		CHECK ( jConst("filled").front() == 1   );
+		CHECK ( jConst("filled").back () == 3   );
+
+		// the non-const overloads return the element itself
+		KJSON2 jList = KJSON2::array();
+		CHECK ( jList.front().is_array() );
+		CHECK ( jList.back ().is_array() );
+		CHECK ( jList.empty() );
+
+		KJSON2 jObject = KJSON2::object();
+		CHECK ( jObject.front().is_object() );
+		CHECK ( jObject.back ().is_object() );
+		CHECK ( jObject.empty() );
+
+		jList.push_back(7);
+		jList.push_back(8);
+		CHECK ( jList.front() == 7 );
+		CHECK ( jList.back () == 8 );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

@@ -4,6 +4,7 @@
 #include <dekaf2/io/streams/kstringstream.h>
 #include <vector>
 #include <limits>
+#include <cerrno>
 #include <clocale>
 #include <locale>
 
@@ -1821,6 +1822,19 @@ TEST_CASE("KJSON2")
 		CHECK ( json("neg") == 1 );
 		kjson::Increment(json, "tiny", 7);
 		CHECK ( json("tiny") == 7 );
+	}
+
+	SECTION("integer of a string with a stale errno")
+	{
+		// an error of an earlier call must not make a string an integer
+		KJSON2 json = "abc";
+		errno = ERANGE;
+		auto iUnsigned = json.UInt64(7);
+		errno = ERANGE;
+		auto iSigned = json.Int64(-7);
+		errno = 0;
+		CHECK ( iUnsigned == 7 );
+		CHECK ( iSigned  == -7 );
 	}
 
 	SECTION("Float() of a string, independent of the locale")

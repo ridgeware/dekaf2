@@ -119,6 +119,8 @@ bool ToInteger(const KJSON2::StringT& sInteger, uint64_t& Unsigned) noexcept
 {
 	if (sInteger.empty()) return false;
 	char* pos;
+	// some C libraries leave errno untouched if the string has no number
+	errno = 0;
 	Unsigned = std::strtoull(sInteger.c_str(), &pos, 10);
 	// we DO want to return ULLONG_MAX in case of an overflow - hence we return true on errno == ERANGE
 	return (errno == ERANGE) || static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();
@@ -130,6 +132,8 @@ bool ToInteger(const KJSON2::StringT& sInteger, int64_t& Signed) noexcept
 {
 	if (sInteger.empty()) return false;
 	char* pos;
+	// some C libraries leave errno untouched if the string has no number
+	errno = 0;
 	Signed = std::strtoll(sInteger.c_str(), &pos, 10);
 	// we DO want to return LLONG_MAX/LLONG_MIN in case of an overflow - hence we return true on errno == ERANGE
 	return (errno == ERANGE) || static_cast<KJSON2::StringT::size_type>(pos - sInteger.c_str()) == sInteger.size();

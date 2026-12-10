@@ -1050,8 +1050,9 @@ public:
 	std::pair<iterator, bool>
 	                emplace     (Args&& ... args)                           { try { return base::emplace(std::forward<Args>(args)...); } catch (const exception& e) { return { end(), false }; } }
 
-	const_iterator  erase       (const_iterator it)                         { try { return base::erase(it.ToBase());                   } catch (const exception& e) { return cend(); } }
-	iterator        erase       (iterator it)                               { try { return base::erase(it.ToBase());                   } catch (const exception& e) { return  end(); } }
+	// erasing with the end iterator erases nothing
+	const_iterator  erase       (const_iterator it)                         { try { if (it == cend()) { return cend(); } return base::erase(it.ToBase()); } catch (const exception& e) { return cend(); } }
+	iterator        erase       (iterator it)                               { try { if (it == end())  { return end();  } return base::erase(it.ToBase()); } catch (const exception& e) { return end();  } }
 	const_iterator  erase       (const_iterator first, const_iterator last) { try { return base::erase(first.ToBase(), last.ToBase()); } catch (const exception& e) { return cend(); } }
 	iterator        erase       (iterator first, iterator last)             { try { return base::erase(first.ToBase(), last.ToBase()); } catch (const exception& e) { return  end(); } }
 	size_type       erase       (StringViewT sKey)                          { try { return base::erase(sKey);                          } catch (const exception& e) { return 0;      } }

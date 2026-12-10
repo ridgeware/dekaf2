@@ -1698,6 +1698,30 @@ TEST_CASE("KJSON2")
 		CHECK ( i8 == -5 );
 	}
 
+	SECTION("erase with the end iterator")
+	{
+		KJSON2 jList = kjson::Parse("[1,2,3]");
+		auto it = jList.erase(jList.end());
+		CHECK ( it == jList.end() );
+		CHECK ( jList.size() == 3 );
+
+		// the result of a search that found nothing
+		KJSON2 jObject = kjson::Parse(R"({"a":1,"b":2})");
+		auto ito = jObject.erase(jObject.find("missing"));
+		CHECK ( ito == jObject.end() );
+		CHECK ( jObject.size() == 2 );
+
+		auto itc = jObject.erase(jObject.cend());
+		CHECK ( itc == jObject.cend() );
+		CHECK ( jObject.size() == 2 );
+
+		// an iterator on an element erases it
+		jObject.erase(jObject.find("a"));
+		CHECK ( jObject.dump() == R"({"b":2})" );
+		jList.erase(jList.begin());
+		CHECK ( jList.dump() == "[2,3]" );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

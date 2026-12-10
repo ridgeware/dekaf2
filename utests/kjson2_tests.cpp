@@ -3,6 +3,7 @@
 #include <dekaf2/data/sql/krow.h>
 #include <dekaf2/io/streams/kstringstream.h>
 #include <vector>
+#include <limits>
 #include <clocale>
 #include <locale>
 
@@ -1528,6 +1529,32 @@ TEST_CASE("KJSON2")
 		jList.push_back(8);
 		CHECK ( jList.front() == 7 );
 		CHECK ( jList.back () == 8 );
+	}
+
+	SECTION("integers of floats out of range")
+	{
+		// a float outside of the range of the integer becomes the nearest limit
+		const KJSON2 json = kjson::Parse(R"({ "huge": 1e300, "tiny": -1e300, "neg": -1.5, "frac": 41.9, "two64": 18446744073709551616.0, "two63": 9223372036854775808.0 })");
+
+		CHECK ( json("huge" ).UInt64() == std::numeric_limits<uint64_t>::max() );
+		CHECK ( json("huge" ).Int64 () == std::numeric_limits<int64_t >::max() );
+		CHECK ( json("tiny" ).UInt64() == 0 );
+		CHECK ( json("tiny" ).Int64 () == std::numeric_limits<int64_t >::min() );
+		CHECK ( json("neg"  ).UInt64() == 0 );
+		CHECK ( json("neg"  ).Int64 () == -1 );
+		CHECK ( json("frac" ).UInt64() == 41 );
+		CHECK ( json("frac" ).Int64 () == 41 );
+		CHECK ( json("two64").UInt64() == std::numeric_limits<uint64_t>::max() );
+		CHECK ( json("two63").UInt64() == 9223372036854775808ull );
+		CHECK ( json("two63").Int64 () == std::numeric_limits<int64_t >::max() );
+
+		// the implicit conversions take the same way
+		uint32_t i32 = json("huge");
+		CHECK ( i32 == std::numeric_limits<uint32_t>::max() );
+
+		// an unsigned integer above the range of a signed one keeps its value as a float
+		KJSON2 jBig = std::numeric_limits<uint64_t>::max();
+		CHECK ( jBig.Float() == 18446744073709551616.0 );
 	}
 
 	SECTION("Float() of a string, independent of the locale")

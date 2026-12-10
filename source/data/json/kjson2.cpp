@@ -53,6 +53,8 @@
 
 #include <cstdlib>
 #include <cerrno>
+#include <cmath>
+#include <limits>
 
 namespace DEKAF2_KJSON_NAMESPACE {
 
@@ -207,6 +209,64 @@ bool RemovePrefix (KJSON2::StringViewT& sString, const KJSON2::StringViewT::valu
 }
 
 } // end of namespace config
+
+namespace {
+
+// 2^63 and 2^64 are exact as a double, the largest values of the 64 bit integers are not
+constexpr double s_dTwoPow63 = 9223372036854775808.0;
+constexpr double s_dTwoPow64 = 18446744073709551616.0;
+
+//-----------------------------------------------------------------------------
+// Converts a double into an unsigned integer. The conversion of a value outside of the
+// range of the integer is undefined behavior, therefore such a value becomes the nearest
+// limit of the range. NaN returns iDefault.
+uint64_t ToUInt64(double dValue, uint64_t iDefault) noexcept
+//-----------------------------------------------------------------------------
+{
+	if (std::isnan(dValue))
+	{
+		return iDefault;
+	}
+
+	if (dValue >= s_dTwoPow64)
+	{
+		return std::numeric_limits<uint64_t>::max();
+	}
+
+	if (dValue <= -1.0)
+	{
+		return 0;
+	}
+
+	return static_cast<uint64_t>(dValue);
+}
+
+//-----------------------------------------------------------------------------
+// Converts a double into a signed integer. The conversion of a value outside of the
+// range of the integer is undefined behavior, therefore such a value becomes the nearest
+// limit of the range. NaN returns iDefault.
+int64_t ToInt64(double dValue, int64_t iDefault) noexcept
+//-----------------------------------------------------------------------------
+{
+	if (std::isnan(dValue))
+	{
+		return iDefault;
+	}
+
+	if (dValue >= s_dTwoPow63)
+	{
+		return std::numeric_limits<int64_t>::max();
+	}
+
+	if (dValue < -s_dTwoPow63)
+	{
+		return std::numeric_limits<int64_t>::min();
+	}
+
+	return static_cast<int64_t>(dValue);
+}
+
+} // end of anonymous namespace
 
 const KJSON2::StringT KJSON2::s_sEmpty;
 const KJSON2          KJSON2::s_oEmpty;
@@ -422,7 +482,7 @@ uint64_t KJSON2::UInt64(uint64_t iDefault) const noexcept
 
 	if (is_number_float())
 	{
-		return base::get<double>();
+		return ToUInt64(base::get<double>(), iDefault);
 	}
 	else if (is_string())
 	{
@@ -450,7 +510,7 @@ int64_t KJSON2::Int64(int64_t iDefault) const noexcept
 	}
 	else if (is_number_float())
 	{
-		return base::get<double>();
+		return ToInt64(base::get<double>(), iDefault);
 	}
 	else if (is_string())
 	{
@@ -497,9 +557,13 @@ double KJSON2::Float(double dDefault) const noexcept
 	{
 		return base::get<double>();
 	}
+	else if (is_number_unsigned())
+	{
+		return static_cast<double>(base::get<uint64_t>());
+	}
 	else if (is_number_integer())
 	{
-		return base::get<int64_t>();
+		return static_cast<double>(base::get<int64_t>());
 	}
 	else if (is_string())
 	{

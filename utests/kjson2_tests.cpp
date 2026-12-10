@@ -1791,6 +1791,38 @@ TEST_CASE("KJSON2")
 		CHECK ( jBase.size() == 3 );
 	}
 
+	SECTION("helper functions on floats out of range")
+	{
+		// a float outside of the range of the integer becomes the nearest limit
+		KJSON2 json = kjson::Parse(R"({ "huge": 1e300, "tiny": -1e300, "neg": -1.5, "whole": 2.0, "frac": 2.5, "zero": 0.0 })");
+
+		// the functions for the base type
+		const LJSON& jBase = json.ToBase();
+
+		CHECK ( kjson::GetUInt(jBase, "huge" ) == std::numeric_limits<uint64_t>::max() );
+		CHECK ( kjson::GetUInt(jBase, "tiny" ) == 0 );
+		CHECK ( kjson::GetUInt(jBase, "neg"  ) == 0 );
+		CHECK ( kjson::GetUInt(jBase, "frac" ) == 2 );
+		CHECK ( kjson::GetInt (jBase, "huge" ) == std::numeric_limits<int64_t >::max() );
+		CHECK ( kjson::GetInt (jBase, "tiny" ) == std::numeric_limits<int64_t >::min() );
+		CHECK ( kjson::GetInt (jBase, "neg"  ) == -1 );
+		CHECK ( kjson::GetBool(jBase, "huge" ) == true  );
+		CHECK ( kjson::GetBool(jBase, "neg"  ) == true  );
+		CHECK ( kjson::GetBool(jBase, "zero" ) == false );
+
+		// a counter that is a float
+		kjson::Increment(json, "whole");
+		CHECK ( json("whole") == 3 );
+		kjson::Increment(json, "frac", 2);
+		CHECK ( json("frac") == 4 );
+		kjson::Decrement(json, "huge", 5);
+		CHECK ( json("huge") == std::numeric_limits<uint64_t>::max() - 5 );
+		kjson::Increment(json, "neg");
+		CHECK ( json("neg") == 1 );
+		kjson::Increment(json, "tiny", 7);
+		CHECK ( json("tiny") == 7 );
+	}
+
 	SECTION("Float() of a string, independent of the locale")
 	{
 		KJSON2 json = "0.5";

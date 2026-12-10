@@ -47,6 +47,8 @@
 #include <dekaf2/core/types/kctype.h>
 #include <dekaf2/core/strings/kstringutils.h>
 #include <dekaf2/io/readwrite/kreader.h>
+#include <cmath>
+#include <limits>
 #ifndef DEKAF2_WRAPPED_KJSON
 	#include <dekaf2/core/types/kscopeguard.h>
 #endif
@@ -387,6 +389,66 @@ void Parse (LJSON& json, KInStream& InStream)
 namespace {
 const KString s_sEmpty;
 const LJSON   s_oEmpty;
+
+//-----------------------------------------------------------------------------
+// Reads a json number as an unsigned integer. The conversion of a float outside of the
+// range of the integer is undefined behavior, therefore such a value becomes the nearest
+// limit of the range, and NaN becomes 0.
+uint64_t NumberToUInt64(const LJSON& json) noexcept
+//-----------------------------------------------------------------------------
+{
+	if (!json.is_number_float())
+	{
+		return json.get<uint64_t>();
+	}
+
+	auto dValue = json.get<double>();
+
+	if (std::isnan(dValue) || dValue <= -1.0)
+	{
+		return 0;
+	}
+
+	// 2^64 is exact as a double, the largest value of the integer is not
+	if (dValue >= 18446744073709551616.0)
+	{
+		return std::numeric_limits<uint64_t>::max();
+	}
+
+	return static_cast<uint64_t>(dValue);
+}
+
+//-----------------------------------------------------------------------------
+// Reads a json number as a signed integer, with the same rule for a float outside of the range
+int64_t NumberToInt64(const LJSON& json) noexcept
+//-----------------------------------------------------------------------------
+{
+	if (!json.is_number_float())
+	{
+		return json.get<int64_t>();
+	}
+
+	auto dValue = json.get<double>();
+
+	if (std::isnan(dValue))
+	{
+		return 0;
+	}
+
+	// 2^63 is exact as a double, the largest value of the integer is not
+	if (dValue >= 9223372036854775808.0)
+	{
+		return std::numeric_limits<int64_t>::max();
+	}
+
+	if (dValue < -9223372036854775808.0)
+	{
+		return std::numeric_limits<int64_t>::min();
+	}
+
+	return static_cast<int64_t>(dValue);
+}
+
 }
 
 //-----------------------------------------------------------------------------
@@ -434,7 +496,7 @@ uint64_t GetUInt(const LJSON& json, KStringView sKey) noexcept
 	{
 		if (it->is_number())
 		{
-			iReturn = it.value().get<uint64_t>();
+			iReturn = NumberToUInt64(it.value());
 		}
 		else if (it->is_string())
 		{
@@ -458,7 +520,7 @@ int64_t GetInt(const LJSON& json, KStringView sKey) noexcept
 	{
 		if (it->is_number())
 		{
-			iReturn = it.value().get<int64_t>();
+			iReturn = NumberToInt64(it.value());
 		}
 		else if (it->is_string())
 		{
@@ -486,7 +548,7 @@ bool GetBool(const LJSON& json, KStringView sKey) noexcept
 		}
 		else if (it->is_number())
 		{
-			bReturn = it.value().get<int64_t>();
+			bReturn = NumberToInt64(it.value()) != 0;
 		}
 		else if (it->is_string())
 		{
@@ -1064,7 +1126,7 @@ void Increment(LJSON& json, KStringView sKey, uint64_t iAddMe) noexcept
 		json[sKey] = 0UL;
 		it = json.find(sKey);
 	}
-	auto iValue = it.value().get<uint64_t>();
+	auto iValue = NumberToUInt64(it.value());
 	it.value()  = iValue + iAddMe;
 }
 
@@ -1084,7 +1146,7 @@ void Decrement(LJSON& json, KStringView sKey, uint64_t iSubstractMe) noexcept
 		json[sKey] = 0UL;
 		it = json.find(sKey);
 	}
-	auto iValue = it.value().get<uint64_t>();
+	auto iValue = NumberToUInt64(it.value());
 	it.value() = iValue - iSubstractMe;
 }
 

@@ -3014,15 +3014,15 @@ if (DEKAF2_BUILD_SAMPLES)
 	# was found.
 	if (SQLITE3_FOUND)
 		add_executable(kssod
-			samples/kssod.cpp
-			samples/kssod_config.cpp
-			samples/kssod_config.h
-			samples/kssod_store.cpp
-			samples/kssod_store.h
-			samples/kssod_ui.cpp
-			samples/kssod_ui.h
-			samples/kssod_watchdog.cpp
-			samples/kssod_watchdog.h
+			samples/kssod/kssod.cpp
+			samples/kssod/kssod_config.cpp
+			samples/kssod/kssod_config.h
+			samples/kssod/kssod_store.cpp
+			samples/kssod/kssod_store.h
+			samples/kssod/kssod_ui.cpp
+			samples/kssod/kssod_ui.h
+			samples/kssod/kssod_watchdog.cpp
+			samples/kssod/kssod_watchdog.h
 		)
 		target_link_libraries(kssod ksqlite${DEKAF2_LINK_SHARED} dekaf2${DEKAF2_LINK_SHARED})
 	else()

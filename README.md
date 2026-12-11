@@ -186,16 +186,16 @@ for (auto& row : db)
 Complete programs in [`samples/`](samples/) show the library at work. They
 build together with the library (`DEKAF2_BUILD_SAMPLES`, on by default):
 
-| Sample                           | What it does                                                                                                                |
-|----------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
-| [`ksql`](samples/ksql.cpp)       | command line client for every SQL database supported by KSQL: runs SQL files or statements, or an interactive console       |
-| [`kurl`](samples/kurl.cpp)       | HTTP query tool in the spirit of curl, using the HTTP/1.1, HTTP/2 and HTTP/3 client                                         |
-| [`khttp`](samples/khttp.cpp)     | a small HTTP(S) file server: directory listings, uploads, per-user permissions, optional WebDAV, Let's Encrypt certificates |
-| [`kssod`](samples/kssod.cpp)     | a persistent OpenID Connect provider (SSO server) with a browser UI built from `html::` objects, Let's Encrypt certificates |
-| [`ktunnel`](samples/ktunnel.cpp) | encrypted tunnels through a relay (outlet, relay, inlet roles), with an admin interface                                     |
-| [`kgeoip`](samples/kgeoip.cpp)   | resolves IP addresses to locations                                                                                          |
-| [`kmqtt`](samples/kmqtt.cpp)     | explores an MQTT broker from the command line                                                                               |
-| [`ktail`](samples/ktail/ktail.cpp)     | a desktop application on KWebApp: browses a directory and follows log files live, in a native window or in browsers on the network |
+| Sample                             | What it does                                                                                                                |
+|------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| [`ksql`](samples/ksql.cpp)         | command line client for every SQL database supported by KSQL: runs SQL files or statements, or an interactive console       |
+| [`kurl`](samples/kurl.cpp)         | HTTP query tool in the spirit of curl, using the HTTP/1.1, HTTP/2 and HTTP/3 client                                         |
+| [`khttp`](samples/khttp.cpp)       | a small HTTP(S) file server: directory listings, uploads, per-user permissions, optional WebDAV, Let's Encrypt certificates |
+| [`kssod`](samples/kssod/kssod.cpp) | a persistent OpenID Connect provider (SSO server) with a browser UI built from `html::` objects, Let's Encrypt certificates |
+| [`ktunnel`](samples/ktunnel.cpp)   | encrypted tunnels through a relay (outlet, relay, inlet roles), with an admin interface                                     |
+| [`kgeoip`](samples/kgeoip.cpp)     | resolves IP addresses to locations                                                                                          |
+| [`kmqtt`](samples/kmqtt.cpp)       | explores an MQTT broker from the command line                                                                               |
+| [`ktail`](samples/ktail/ktail.cpp) | a desktop application on KWebApp: browses a directory and follows log files live, in a native window or in browsers on the network |
 
 ## License
 

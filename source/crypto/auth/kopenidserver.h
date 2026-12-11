@@ -92,6 +92,11 @@ class KRESTServer;
 /// verifies the password (VerifyPassword) and calls CompleteLogin(), which
 /// establishes the OP session and resumes the pending authorization.
 ///
+/// A client may ask for more than a password. The application names the ways a
+/// user signed in when it calls CompleteLogin(), and decides in
+/// UserStore::AcceptAuthentication() whether they are enough for a client. A
+/// refusal brings the user back to the login screen, see IsStepUpPending().
+///
 /// @warning This is a reference/sample-grade implementation of an OpenID
 /// Provider. The protocol paths are intended to be correct (single-use
 /// PKCE-bound codes, exact redirect_uri matching, signed tokens, rotating
@@ -200,6 +205,24 @@ public:
 		virtual bool AuthorizeClientAccess(KStringView sUsername, KStringView sClientID, KJSON& jClientClaims)
 		{
 			(void)sUsername; (void)sClientID; (void)jClientClaims;
+			return true;
+		}
+
+		/// Step-up hook. Decides whether the way sUsername signed in is enough for
+		/// sClientID. Called at /authorize for a live login session, and when
+		/// CompleteLogin() resumes a parked request. A refusal parks the request
+		/// and sends the browser to Config::sLoginPath, where the application asks
+		/// for what is missing and calls CompleteLogin() again.
+		///
+		/// The default accepts every sign-in.
+		///
+		/// @param sUsername the authenticated subject
+		/// @param sClientID the relying party being accessed
+		/// @param Methods   how the user signed in, as given to CompleteLogin()
+		/// @returns true if the sign-in is enough for this client
+		virtual bool AcceptAuthentication(KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods)
+		{
+			(void)sUsername; (void)sClientID; (void)Methods;
 			return true;
 		}
 	};
@@ -411,13 +434,30 @@ public:
 	/// sent to next: the client's redirect_uri (with the freshly issued code) if
 	/// an authorize was pending, otherwise Config::sPostLoginRedirect. Sets the
 	/// session cookie on the response.
+	///
+	/// A pending request stays parked if UserStore::AcceptAuthentication() refuses
+	/// Methods for its client. The returned URL is Config::sLoginPath then.
+	/// @param Methods how the user signed in, e.g. { "pwd", "otp" }. The names are
+	/// the application's. They are kept with the login session.
 	/// @returns the redirect URL, or empty on error (e.g. code could not be stored)
-	KString CompleteLogin (KRESTServer& HTTP, KStringView sUsername);
+	KString CompleteLogin (KRESTServer& HTTP, KStringView sUsername, const std::vector<KString>& Methods = {});
+
+	/// The ways the user of a login session signed in, as given to CompleteLogin().
+	/// @param Session a record of the KSession of this server
+	DEKAF2_NODISCARD
+	static std::vector<KString> GetAuthenticationMethods(const KSession::Record& Session);
 
 	/// The client_id of the authorize request currently parked across the login /
 	/// access-denied screens (read from the transient pending cookie), or empty if
 	/// none is pending. Lets the access-denied page name the application.
 	KString PendingClientID(KRESTServer& HTTP);
+
+	/// Does the parked authorize request wait for more than the signed-in user
+	/// has shown (see UserStore::AcceptAuthentication()), and not for a new
+	/// sign-in? The application may then keep what the login session has, ask for
+	/// the rest, and call CompleteLogin() with both.
+	/// @returns false also if no request is parked
+	bool    IsStepUpPending(KRESTServer& HTTP);
 
 	/// Decline the pending authorize request: clears the pending cookie and returns
 	/// the client's redirect_uri carrying error=access_denied (and the original
@@ -449,6 +489,7 @@ private:
 		int64_t   iMaxAgeSeconds    { -1 };             ///< OIDC 'max_age' in seconds; -1 == not supplied
 		bool      bClientForceLogin { false };          ///< snapshot of the client's force-login policy
 		KDuration ClientMaxAuthAge  { KDuration::zero() }; ///< snapshot of the client's max-auth-age policy
+		bool      bStepUp { false };                    ///< parked for a stronger sign-in of the session's user
 		bool      bValid { false };
 	};
 
@@ -464,6 +505,7 @@ private:
 		KString   sNonce;
 		KString   sCodeChallenge;
 		KUnixTime tExpiry;
+		bool      bStepUp { false };
 	};
 
 	DEKAF2_PRIVATE AuthRequest ParseAuthRequest (KRESTServer& HTTP, KString& sError);
@@ -488,6 +530,8 @@ private:
 	/// clear the handle cookie - the single consume point, so two concurrent resumes
 	/// of the same handle cannot both mint a code (mirrors the atomic TakeCode).
 	DEKAF2_PRIVATE AuthRequest TakePendingCookie(KRESTServer& HTTP);
+	/// note that the parked request now waits for a stronger sign-in only
+	DEKAF2_PRIVATE void        MarkPendingStepUp(KRESTServer& HTTP);
 	/// name of the pending-authorize handle cookie; the "__Host-" prefix (which
 	/// forces Secure + Path=/ + no Domain, defeating subdomain cookie injection) is
 	/// only valid over HTTPS, so it is used exactly when cookies are marked Secure.

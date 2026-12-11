@@ -439,6 +439,7 @@ void KOpenIDServer::SetPendingCookie(KRESTServer& HTTP, const AuthRequest& Req)
 	P.sNonce         = Req.sNonce;
 	P.sCodeChallenge = Req.sCodeChallenge;
 	P.tExpiry        = KUnixTime::now() + m_Config.PendingAuthTTL;
+	P.bStepUp        = Req.bStepUp;
 
 	{
 		auto Store = m_PendingAuth.unique();
@@ -507,12 +508,34 @@ KOpenIDServer::AuthRequest KOpenIDServer::ReadPendingCookie(KRESTServer& HTTP)
 	Req.sState         = P.sState;
 	Req.sNonce         = P.sNonce;
 	Req.sCodeChallenge = P.sCodeChallenge;
+	Req.bStepUp        = P.bStepUp;
 	// the stored request was validated at /authorize; the consume path re-validates it
 	// before issuing a code (so a client de-registered meanwhile is still caught)
 	Req.bValid         = true;
 	return Req;
 
 } // ReadPendingCookie
+
+//-----------------------------------------------------------------------------
+void KOpenIDServer::MarkPendingStepUp(KRESTServer& HTTP)
+//-----------------------------------------------------------------------------
+{
+	KStringView sHandle = HTTP.GetCookie(PendingCookieName());
+
+	if (sHandle.empty())
+	{
+		return;
+	}
+
+	auto Store = m_PendingAuth.unique();
+	auto it    = Store->find(KString(sHandle));
+
+	if (it != Store->end())
+	{
+		it->second.bStepUp = true;
+	}
+
+} // MarkPendingStepUp
 
 //-----------------------------------------------------------------------------
 KOpenIDServer::AuthRequest KOpenIDServer::TakePendingCookie(KRESTServer& HTTP)
@@ -606,16 +629,25 @@ void KOpenIDServer::HandleAuthorize(KRESTServer& HTTP)
 		else if (Req.bClientForceLogin)                                                     bMustReauth = true;
 		else if (Req.iMaxAgeSeconds >= 0 && Age > chrono::seconds(Req.iMaxAgeSeconds))      bMustReauth = true;
 		else if (!Req.ClientMaxAuthAge.IsZero() && Age > Req.ClientMaxAuthAge)              bMustReauth = true;
+
+		// a session that needs no new sign-in may still have shown less than the
+		// client asks for
+		if (!bMustReauth && !m_Users->AcceptAuthentication(Session.sUsername, Req.sClientID, GetAuthenticationMethods(Session)))
+		{
+			Req.bStepUp = true;
+		}
 	}
 
-	if (!bHaveSession || bMustReauth)
+	if (!bHaveSession || bMustReauth || Req.bStepUp)
 	{
 		if (bPromptNone)
 		{
 			// the RP forbade any interaction, but we would have to prompt: per OIDC,
 			// hand the error back to the client instead of showing the login screen.
 			kDebug(1, "authorize: prompt=none but {} for client '{}'",
-			       bHaveSession ? "re-authentication required" : "no active session", Req.sClientID);
+			       !bHaveSession ? "no active session"
+			       : Req.bStepUp ? "a stronger sign-in required"
+			       :               "re-authentication required", Req.sClientID);
 			Redirect(HTTP, ErrorRedirectURL(Req, "login_required").Serialize());
 			return;
 		}
@@ -676,7 +708,7 @@ bool KOpenIDServer::VerifyPassword(KStringView sUsername, KStringView sPassword)
 } // VerifyPassword
 
 //-----------------------------------------------------------------------------
-KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername)
+KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername, const std::vector<KString>& Methods)
 //-----------------------------------------------------------------------------
 {
 	// a session that is already present (re-authentication, or a login while signed
@@ -687,9 +719,24 @@ KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername)
 		m_LoginSession->Logout(sOld);
 	}
 
+	// the session keeps how the user signed in, see GetAuthenticationMethods()
+	KString sExtra;
+
+	if (!Methods.empty())
+	{
+		KJSON jMethods = KJSON::array();
+
+		for (const auto& sMethod : Methods)
+		{
+			jMethods.push_back(sMethod);
+		}
+
+		sExtra = KJSON{{ "amr", std::move(jMethods) }}.dump();
+	}
+
 	// establish the OP login session for the (already authenticated) user
 	KString sToken = m_LoginSession->CreateTrustedSession(
-		sUsername, HTTP.GetRemoteIP(), HTTP.Request.Headers[KHTTPHeader::USER_AGENT]);
+		sUsername, HTTP.GetRemoteIP(), HTTP.Request.Headers[KHTTPHeader::USER_AGENT], sExtra);
 
 	if (sToken.empty())
 	{
@@ -697,6 +744,17 @@ KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername)
 	}
 
 	HTTP.Response.Headers.Add(KHTTPHeader::SET_COOKIE, m_LoginSession->SerializeSetCookie(sToken));
+
+	// A pending authorize whose client asks for more than this sign-in stays
+	// parked. The user has a session now, so the request waits for the rest only.
+	AuthRequest Pending = ReadPendingCookie(HTTP);
+
+	if (Pending.bValid && !m_Users->AcceptAuthentication(sUsername, Pending.sClientID, Methods))
+	{
+		kDebug(1, "the sign-in of '{}' is not enough for client '{}'", sUsername, Pending.sClientID);
+		MarkPendingStepUp(HTTP);
+		return m_Config.sLoginPath;
+	}
 
 	// resume a pending authorize, if any (atomically consume it)
 	AuthRequest Req = TakePendingCookie(HTTP);
@@ -725,12 +783,45 @@ KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername)
 } // CompleteLogin
 
 //-----------------------------------------------------------------------------
+std::vector<KString> KOpenIDServer::GetAuthenticationMethods(const KSession::Record& Session)
+//-----------------------------------------------------------------------------
+{
+	std::vector<KString> Methods;
+
+	if (Session.sExtra.empty())
+	{
+		return Methods;
+	}
+
+	auto jExtra = kjson::Parse(Session.sExtra);
+
+	for (const auto& jMethod : jExtra("amr").Array())
+	{
+		if (jMethod.is_string())
+		{
+			Methods.push_back(jMethod.String());
+		}
+	}
+
+	return Methods;
+
+} // GetAuthenticationMethods
+
+//-----------------------------------------------------------------------------
 KString KOpenIDServer::PendingClientID(KRESTServer& HTTP)
 //-----------------------------------------------------------------------------
 {
 	return ReadPendingCookie(HTTP).sClientID;
 
 } // PendingClientID
+
+//-----------------------------------------------------------------------------
+bool KOpenIDServer::IsStepUpPending(KRESTServer& HTTP)
+//-----------------------------------------------------------------------------
+{
+	return ReadPendingCookie(HTTP).bStepUp;
+
+} // IsStepUpPending
 
 //-----------------------------------------------------------------------------
 KString KOpenIDServer::DeclineAccess(KRESTServer& HTTP)

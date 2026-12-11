@@ -19,11 +19,13 @@
 #include <dekaf2/core/format/kformat.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kcaseless.h>         // kCaselessEqual
+#include <algorithm>
 #include <map>
 #include <unordered_map>
 #include <memory>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 using namespace dekaf2;
 
@@ -90,6 +92,7 @@ struct TestUserStore : KOpenIDServer::UserStore
 	KString sAliceHash;        // bcrypt of "secret"
 	bool    bDenyAccess { false }; // make AuthorizeClientAccess deny
 	KJSON   ClientClaims;      // client-scoped claims to return (e.g. {"roles":[...]})
+	KString sRequiredMethod;   // make AcceptAuthentication ask for this method
 
 	bool VerifyPassword(KStringView user, KStringView pass) override
 	{
@@ -106,6 +109,10 @@ struct TestUserStore : KOpenIDServer::UserStore
 		if (bDenyAccess) return false;
 		if (ClientClaims.is_object()) jClientClaims = ClientClaims;
 		return true;
+	}
+	bool AcceptAuthentication(KStringView /*user*/, KStringView /*clientID*/, const std::vector<KString>& Methods) override
+	{
+		return sRequiredMethod.empty() || std::find(Methods.begin(), Methods.end(), sRequiredMethod) != Methods.end();
 	}
 };
 
@@ -330,9 +337,25 @@ TEST_CASE("KOpenIDServer")
 			h.SetRawOutput("login failed");
 			return;
 		}
-		h.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(h, Q["username"]));
+		// the ways the user signed in, as the login UI would know them
+		std::vector<KString> Methods;
+		KStringView          sMethods = Q["methods"];
+		auto                 Names    = sMethods.Split(' ');
+
+		for (auto sName : Names)
+		{
+			Methods.push_back(sName);
+		}
+
+		h.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(h, Q["username"], Methods));
 		throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
 	}, KRESTRoute::WWWFORM });
+	// the login screen: body = the parked client_id, and whether its request waits
+	// for a stronger sign-in only
+	Routes.AddRoute({ KHTTPMethod::GET, false, "/login", [&Server](KRESTServer& h)
+	{
+		h.SetRawOutput(kFormat("{}|{}", Server.PendingClientID(h), Server.IsStepUpPending(h)));
+	}});
 	// the application owns the access-denied screen too; minimal handlers to
 	// exercise the interstitial helpers (PendingClientID / DeclineAccess)
 	Routes.AddRoute({ KHTTPMethod::GET, false, "/no-access", [&Server](KRESTServer& h)
@@ -1211,6 +1234,116 @@ TEST_CASE("KOpenIDServer")
 			std::this_thread::sleep_for(std::chrono::milliseconds(30));
 			pClients->MaxAuthAge = std::chrono::milliseconds(5);
 			CHECK ( FirstHeader(Drive("GET", AuthorizeQ(""), C.Header()), "Location") == "/login" );
+		}
+	}
+
+	SECTION("step-up: a client asks for more than the user has shown")
+	{
+		// the ways the user of the session in the jar signed in
+		auto MethodsOf = [&](const CookieJar& C) -> std::vector<KString>
+		{
+			KSession::Record Record;
+			auto it = C.Jar.find("op_session");
+
+			if (it == C.Jar.end() || !pSession->Validate(it->second, &Record))
+			{
+				return {};
+			}
+
+			return KOpenIDServer::GetAuthenticationMethods(Record);
+		};
+
+		std::vector<KString> Password { "pwd" };
+		std::vector<KString> Both     { "pwd", "otp" };
+
+		SECTION("the methods of a sign-in are kept with the session")
+		{
+			CookieJar C;
+			C.Apply(Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd%20otp"));
+			CHECK ( MethodsOf(C) == Both );
+
+			CookieJar Plain;
+			Plain.Apply(Drive("POST", "/login", Plain.Header(), "username=alice&password=secret"));
+			CHECK ( MethodsOf(Plain).empty() );
+		}
+
+		SECTION("a live session that has shown too little goes back to the login screen")
+		{
+			CookieJar C;
+			C.Apply(Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd"));
+
+			// enough for a client that asks for nothing more
+			CHECK ( FirstHeader(Drive("GET", sAuthorizeQuery, C.Header()), "Location").starts_with("http://localhost/cb?") );
+
+			pUsers->sRequiredMethod = "otp";
+
+			KString r = Drive("GET", sAuthorizeQuery, C.Header());
+			C.Apply(r);
+			CHECK ( FirstHeader(r, "Location") == "/login" );
+			// the request waits for the rest only: the session stays
+			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "test-client|true" );
+			CHECK ( MethodsOf(C) == Password );
+
+			// the login UI asks for the rest and completes with both
+			r = Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd%20otp");
+			C.Apply(r);
+			CHECK_FALSE ( URLParam(FirstHeader(r, "Location"), "code").empty() );
+			CHECK ( MethodsOf(C) == Both );
+
+			// and from then on the session is enough
+			CHECK_FALSE ( URLParam(FirstHeader(Drive("GET", sAuthorizeQuery, C.Header()), "Location"), "code").empty() );
+		}
+
+		SECTION("prompt=none returns login_required instead of a step-up")
+		{
+			CookieJar C;
+			C.Apply(Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd"));
+
+			pUsers->sRequiredMethod = "otp";
+
+			KString sLoc = FirstHeader(Drive("GET", sAuthorizeQuery + "&prompt=none", C.Header()), "Location");
+			CHECK ( sLoc.starts_with("http://localhost/cb?") );
+			CHECK ( sLoc.contains("error=login_required") );
+		}
+
+		SECTION("a sign-in that is not enough gets no code, and the request stays parked")
+		{
+			pUsers->sRequiredMethod = "otp";
+
+			CookieJar C;
+			C.Apply(Drive("GET", sAuthorizeQuery, C.Header()));
+			// no session yet: the request waits for a sign-in
+			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "test-client|false" );
+
+			KString r = Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd");
+			C.Apply(r);
+			CHECK ( FirstHeader(r, "Location") == "/login" );
+			// the user is signed in now, and the request waits for the rest
+			CHECK ( MethodsOf(C) == Password );
+			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "test-client|true" );
+
+			r = Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd%20otp");
+			C.Apply(r);
+			KString sLoc = FirstHeader(r, "Location");
+			CHECK ( sLoc.starts_with("http://localhost/cb?") );
+			CHECK ( URLParam(sLoc, "state") == "the-state" );
+			CHECK_FALSE ( URLParam(sLoc, "code").empty() );
+			// the request is used up
+			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "|false" );
+		}
+
+		SECTION("a new sign-in that the client forces is not a step-up")
+		{
+			CookieJar C;
+			C.Apply(Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd"));
+
+			pUsers->sRequiredMethod = "otp";
+			pClients->bForceLogin   = true;
+
+			KString r = Drive("GET", sAuthorizeQuery, C.Header());
+			C.Apply(r);
+			CHECK ( FirstHeader(r, "Location") == "/login" );
+			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "test-client|false" );
 		}
 	}
 }

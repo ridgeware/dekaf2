@@ -95,6 +95,8 @@ constexpr KStringView s_sEncryptedPrefix = "enc1:";
 
 /// the setting with the check value of the operator's secret
 constexpr KStringView s_sSecretCheckKey = "secret_check";
+/// the key of the level of kssod's own pages in kssod_settings
+constexpr KStringView s_sOwnLevelKey    = "own_level";
 
 //-----------------------------------------------------------------------------
 /// what the database keeps of the operator's secret to recognize it
@@ -160,7 +162,123 @@ KString ReadTotpSecret(KStringView sKey, KStringView sUsername, KStringView sSto
 	return sBase32;
 }
 
+//-----------------------------------------------------------------------------
+/// the level of an application, or of the pages of kssod itself for an empty sClientID
+KSSOdSignIn::Level ReadSignInLevel(KSQLite& db, KStringView sClientID)
+//-----------------------------------------------------------------------------
+{
+	if (sClientID.empty())
+	{
+		return KSSOdSignIn::FromName(db.SingleStringQuery("select value from kssod_settings where key=?1", s_sOwnLevelKey));
+	}
+
+	return KSSOdSignIn::FromName(db.SingleStringQuery("select auth_level from kssod_clients where client_id=?1", sClientID));
+
+} // ReadSignInLevel
+
 } // anonymous namespace
+
+// =============================================================================
+// KSSOdSignIn
+// =============================================================================
+
+//-----------------------------------------------------------------------------
+KStringView KSSOdSignIn::GetName(Level Asked)
+//-----------------------------------------------------------------------------
+{
+	switch (Asked)
+	{
+		case Relaxed:      return "relaxed";
+		case PasskeyLight: return "passkey";
+		case High:         return "high";
+	}
+
+	return "relaxed";
+
+} // GetName
+
+//-----------------------------------------------------------------------------
+KSSOdSignIn::Level KSSOdSignIn::FromName(KStringView sName)
+//-----------------------------------------------------------------------------
+{
+	for (auto Asked : { PasskeyLight, High })
+	{
+		if (sName == GetName(Asked))
+		{
+			return Asked;
+		}
+	}
+
+	return Relaxed;
+
+} // FromName
+
+//-----------------------------------------------------------------------------
+KStringView KSSOdSignIn::GetLabel(Level Asked)
+//-----------------------------------------------------------------------------
+{
+	switch (Asked)
+	{
+		case Relaxed:      return "Relaxed";
+		case PasskeyLight: return "Passkey";
+		case High:         return "High security";
+	}
+
+	return "Relaxed";
+
+} // GetLabel
+
+//-----------------------------------------------------------------------------
+bool KSSOdSignIn::HasMethod(const std::vector<KString>& Methods, KStringView sMethod)
+//-----------------------------------------------------------------------------
+{
+	return std::find(Methods.begin(), Methods.end(), sMethod) != Methods.end();
+
+} // HasMethod
+
+//-----------------------------------------------------------------------------
+void KSSOdSignIn::AddMethod(std::vector<KString>& Methods, KStringView sMethod)
+//-----------------------------------------------------------------------------
+{
+	if (!HasMethod(Methods, sMethod))
+	{
+		Methods.push_back(sMethod);
+	}
+
+} // AddMethod
+
+//-----------------------------------------------------------------------------
+KSSOdSignIn::Missing KSSOdSignIn::GetMissing(Level Asked, bool bHasPasskey, const std::vector<KString>& Methods)
+//-----------------------------------------------------------------------------
+{
+	bool bPasskey = HasMethod(Methods, s_sMethodPasskey);
+
+	switch (Asked)
+	{
+		case Relaxed:
+			return Nothing;
+
+		case PasskeyLight:
+			// an account without a passkey signs in as with Relaxed
+			return (bPasskey || !bHasPasskey) ? Nothing : Passkey;
+
+		case High:
+			if (!HasMethod(Methods, s_sMethodPassword))
+			{
+				return Password;
+			}
+
+			if (bPasskey)
+			{
+				return Nothing;
+			}
+
+			return bHasPasskey ? Passkey : NewPasskey;
+	}
+
+	return Nothing;
+
+} // GetMissing
 
 //-----------------------------------------------------------------------------
 bool KSSOdInitDatabase(KString sDatabase, KString& sError)
@@ -275,6 +393,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"  force_login        integer not null default 0,"     // re-auth policy: always prompt, never silent SSO
 		"  max_auth_age       integer not null default 0,"     // re-auth policy: force fresh login when OP session older than this many seconds (0 = no limit)
 		"  access_ttl         integer not null default 0,"     // access token lifetime in seconds (0 = the general one)
+		"  auth_level         text    not null default '',"    // what a sign-in has to show, see KSSOdSignIn::GetName() ('' = relaxed)
 		"  created_utc        integer not null default 0"
 		")",
 
@@ -348,6 +467,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"alter table kssod_clients add column force_login integer not null default 0",
 		"alter table kssod_clients add column max_auth_age integer not null default 0",
 		"alter table kssod_clients add column access_ttl integer not null default 0",
+		"alter table kssod_clients add column auth_level text not null default ''",
 		"alter table kssod_roles add column is_default integer not null default 0",
 		"alter table kssod_assignments add column access integer not null default 1",
 		"alter table kssod_users add column totp_secret text not null default ''",
@@ -1734,6 +1854,61 @@ bool KSSOdUserStore::AuthorizeClientAccess(KStringView sUsername, KStringView sC
 } // AuthorizeClientAccess
 
 //-----------------------------------------------------------------------------
+bool KSSOdUserStore::AcceptAuthentication(KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods)
+//-----------------------------------------------------------------------------
+{
+	return GetMissing(sUsername, sClientID, Methods) == KSSOdSignIn::Nothing;
+
+} // AcceptAuthentication
+
+//-----------------------------------------------------------------------------
+KSSOdSignIn::Level KSSOdUserStore::GetSignInLevel(KStringView sClientID)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READONLY);
+
+	if (!db.IsOpen())
+	{
+		// without the level, the highest one
+		return KSSOdSignIn::High;
+	}
+
+	return ReadSignInLevel(db, sClientID);
+
+} // GetSignInLevel
+
+//-----------------------------------------------------------------------------
+KSSOdSignIn::Missing KSSOdUserStore::GetMissing(KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods,
+                                                bool bWithPassword)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READONLY);
+
+	if (!db.IsOpen())
+	{
+		// without the level, no sign-in is enough
+		return KSSOdSignIn::Password;
+	}
+
+	auto Asked = ReadSignInLevel(db, sClientID);
+
+	if (bWithPassword && Asked == KSSOdSignIn::Relaxed
+	    && db.SingleIntQuery("select passkey_required from kssod_users where username=?1", sUsername) != 0)
+	{
+		Asked = KSSOdSignIn::PasskeyLight;
+	}
+
+	bool bHasPasskey = db.SingleIntQuery("select count(*) from kssod_passkeys where username=?1", sUsername) != 0;
+
+	return KSSOdSignIn::GetMissing(Asked, bHasPasskey, Methods);
+
+} // GetMissing
+
+//-----------------------------------------------------------------------------
 std::vector<KString> KSSOdUserStore::ListRoles(KStringView sClientID)
 //-----------------------------------------------------------------------------
 {
@@ -2285,7 +2460,7 @@ bool KSSOdClientStore::Lookup(KStringView sClientID, Client& Out)
 } // Lookup
 
 //-----------------------------------------------------------------------------
-bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment)
+bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment, KSSOdSignIn::Level SignInLevel)
 //-----------------------------------------------------------------------------
 {
 	std::lock_guard<std::mutex> Lock(m_Mutex);
@@ -2298,8 +2473,8 @@ bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment)
 	KString sScopes;     sScopes.Join(Client.Scopes, "\n");
 
 	return static_cast<bool>(db.ExecSQL(
-		"insert into kssod_clients (client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl, created_utc) "
-		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+		"insert into kssod_clients (client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl, created_utc, auth_level) "
+		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
 		Client.sClientID,
 		Client.sClientSecretHash,
 		sRedirect,
@@ -2310,12 +2485,14 @@ bool KSSOdClientStore::AddClient(const Client& Client, bool bRequireAssignment)
 		static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
 		static_cast<int64_t>(Client.MaxAuthAge.seconds().count()), // KDuration -> seconds at the SQLite boundary
 		static_cast<int64_t>(Client.AccessTTL.seconds().count()),
-		static_cast<int64_t>(KUnixTime::now().to_time_t())));
+		static_cast<int64_t>(KUnixTime::now().to_time_t()),
+		KSSOdSignIn::GetName(SignInLevel)));
 
 } // AddClient
 
 //-----------------------------------------------------------------------------
-bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignment, bool bUpdateSecret)
+bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignment, bool bUpdateSecret,
+                                    KSSOdSignIn::Level SignInLevel)
 //-----------------------------------------------------------------------------
 {
 	std::lock_guard<std::mutex> Lock(m_Mutex);
@@ -2332,7 +2509,7 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 	{
 		return static_cast<bool>(db.ExecSQL(
 			"update kssod_clients set secret_hash=?2, redirect_uris=?3, postlogout_uris=?4, "
-			"scopes=?5, is_public=?6, require_assignment=?7, force_login=?8, max_auth_age=?9, access_ttl=?10 where client_id=?1",
+			"scopes=?5, is_public=?6, require_assignment=?7, force_login=?8, max_auth_age=?9, access_ttl=?10, auth_level=?11 where client_id=?1",
 			Client.sClientID,
 			Client.sClientSecretHash,
 			sRedirect,
@@ -2342,12 +2519,13 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 			static_cast<int64_t>(bRequireAssignment ? 1 : 0),
 			static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
 			static_cast<int64_t>(Client.MaxAuthAge.seconds().count()),
-			static_cast<int64_t>(Client.AccessTTL.seconds().count())));
+			static_cast<int64_t>(Client.AccessTTL.seconds().count()),
+			KSSOdSignIn::GetName(SignInLevel)));
 	}
 
 	return static_cast<bool>(db.ExecSQL(
 		"update kssod_clients set redirect_uris=?2, postlogout_uris=?3, scopes=?4, "
-		"is_public=?5, require_assignment=?6, force_login=?7, max_auth_age=?8, access_ttl=?9 where client_id=?1",
+		"is_public=?5, require_assignment=?6, force_login=?7, max_auth_age=?8, access_ttl=?9, auth_level=?10 where client_id=?1",
 		Client.sClientID,
 		sRedirect,
 		sPostLogout,
@@ -2356,7 +2534,8 @@ bool KSSOdClientStore::UpdateClient(const Client& Client, bool bRequireAssignmen
 		static_cast<int64_t>(bRequireAssignment ? 1 : 0),
 		static_cast<int64_t>(Client.bForceLogin ? 1 : 0),
 		static_cast<int64_t>(Client.MaxAuthAge.seconds().count()),
-		static_cast<int64_t>(Client.AccessTTL.seconds().count())));
+		static_cast<int64_t>(Client.AccessTTL.seconds().count()),
+		KSSOdSignIn::GetName(SignInLevel)));
 
 } // UpdateClient
 
@@ -2370,7 +2549,7 @@ bool KSSOdClientStore::LookupInfo(KStringView sClientID, ClientInfo& Out)
 	if (!db.IsOpen()) return false;
 
 	auto Query = db.ExecQuery(
-		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl "
+		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, force_login, max_auth_age, access_ttl, auth_level "
 		"from kssod_clients where client_id=?1", sClientID);
 	if (!Query.Next()) return false;
 
@@ -2385,6 +2564,7 @@ bool KSSOdClientStore::LookupInfo(KStringView sClientID, ClientInfo& Out)
 	Out.Client.bForceLogin            = Row.Col(8).Int64() != 0;
 	Out.Client.MaxAuthAge             = KDuration(chrono::seconds(Row.Col(9).Int64()));
 	Out.Client.AccessTTL              = KDuration(chrono::seconds(Row.Col(10).Int64()));
+	Out.SignInLevel                   = KSSOdSignIn::FromName(Row.Col(11).String());
 	return true;
 
 } // LookupInfo
@@ -2451,7 +2631,7 @@ std::vector<KSSOdClientStore::ClientInfo> KSSOdClientStore::List()
 	if (!db.IsOpen()) return Out;
 
 	for (auto& Row : db.ExecQuery(
-		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment "
+		"select client_id, secret_hash, redirect_uris, postlogout_uris, scopes, is_public, require_assignment, auth_level "
 		"from kssod_clients order by client_id asc"))
 	{
 		ClientInfo Info;
@@ -2462,6 +2642,7 @@ std::vector<KSSOdClientStore::ClientInfo> KSSOdClientStore::List()
 		Info.Client.Scopes                 = Row.Col(5).String().Split<std::vector<KString>>('\n');
 		Info.Client.bPublic                = Row.Col(6).Int64() != 0;
 		Info.bRequireAssignment            = Row.Col(7).Int64() != 0;
+		Info.SignInLevel                   = KSSOdSignIn::FromName(Row.Col(8).String());
 		Out.push_back(std::move(Info));
 	}
 	return Out;
@@ -2498,6 +2679,22 @@ bool KSSOdSettingsStore::Set(KStringView sKey, KStringView sValue)
 	                                    sKey, sValue));
 
 } // Set
+
+//-----------------------------------------------------------------------------
+KSSOdSignIn::Level KSSOdSettingsStore::GetOwnLevel()
+//-----------------------------------------------------------------------------
+{
+	return KSSOdSignIn::FromName(Get(s_sOwnLevelKey));
+
+} // GetOwnLevel
+
+//-----------------------------------------------------------------------------
+bool KSSOdSettingsStore::SetOwnLevel(KSSOdSignIn::Level Asked)
+//-----------------------------------------------------------------------------
+{
+	return Set(s_sOwnLevelKey, KSSOdSignIn::GetName(Asked));
+
+} // SetOwnLevel
 
 //-----------------------------------------------------------------------------
 void KSSOdSettingsStore::SetSmtp(Smtp Config)

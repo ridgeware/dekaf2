@@ -102,13 +102,16 @@ void RenderLanding   (KRESTServer& HTTP);
 /// for the passkey at once, and fold the form for user name and password
 /// @param sClientID the application that sent the user here and waits for the
 /// sign-in, as registered - empty for a sign-in at this service itself
+/// @param sPasswordOf the user who signed in with a passkey, where the password is
+/// asked for as well: the page asks for the password of that account only
 void RenderLogin     (KRESTServer& HTTP, KStringView sError, bool bShowRecovery = false, uint16_t iStatus = 200,
-                      bool bPasskeyFirst = false, KStringView sClientID = {});
+                      bool bPasskeyFirst = false, KStringView sClientID = {}, KStringView sPasswordOf = {});
 void RenderTwoFactor (KRESTServer& HTTP, KStringView sPending, KStringView sMethod,
                       KStringView sMsg, bool bError, uint16_t iStatus = 200);
-/// the second login step of an account that requires a passkey: the page asks
-/// the browser for one
-void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending);
+/// the login step that asks for a passkey of the account, after the password or
+/// on top of a session: the page asks the browser for one
+/// @param sClientID the application that waits for the sign-in, empty for none
+void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending, KStringView sClientID = {});
 void RenderAccount   (KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSON& Claims,
                       KStringView sMsg, bool bError, const AccountState& St, uint16_t iStatus = 200);
 void Render2FASetup  (KRESTServer& HTTP, KStringView sUser, bool bAdmin,
@@ -160,7 +163,8 @@ void RenderForbidden (KRESTServer& HTTP, KStringView sUser);
 void RenderAdminHome (KRESTServer& HTTP, KStringView sUser);
 void RenderSettings  (KRESTServer& HTTP, KStringView sUser, const KSSOdSettingsStore::Smtp& Smtp,
                       KStringView sSettingsFile, const KSSOdSettingsStore::Alerts& Alerts,
-                      KStringView sMsg, bool bError, bool bForcePwOnRevert = true, uint16_t iStatus = 200);
+                      KStringView sMsg, bool bError, bool bForcePwOnRevert = true,
+                      KSSOdSignIn::Level OwnLevel = KSSOdSignIn::Relaxed, uint16_t iStatus = 200);
 /// what the administrator can do for a user who cannot sign in (see RenderUserEdit)
 struct SignInHelp
 {

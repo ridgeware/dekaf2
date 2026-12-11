@@ -71,6 +71,54 @@ using namespace dekaf2;
 /// @returns false and fills sError on failure.
 bool KSSOdInitDatabase(KString sDatabase, KString& sError);
 
+/// the methods of a sign-in, as the login session keeps them (see
+/// KOpenIDServer::CompleteLogin())
+constexpr KStringView s_sMethodPassword = "pwd";
+constexpr KStringView s_sMethodTotp     = "totp";
+constexpr KStringView s_sMethodEmail    = "email";
+constexpr KStringView s_sMethodPasskey  = "passkey";
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// What a sign-in has to show. Every application has a level, the pages of
+/// kssod itself have one, and an account can require a passkey by itself. The
+/// level is that of the application and not of the account: kssod does not know
+/// what an account may do in an application.
+class KSSOdSignIn
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+public:
+	/// what an application asks of a sign-in
+	enum Level : uint8_t
+	{
+		Relaxed,      ///< the password, with the second step of the account if it has one
+		PasskeyLight, ///< an account that has a passkey signs in with it, its password alone is not enough
+		High          ///< the password and a passkey
+	};
+
+	/// what a sign-in lacks for a level
+	enum Missing : uint8_t
+	{
+		Nothing,
+		Password,
+		Passkey,      ///< a passkey of the account
+		NewPasskey    ///< a passkey, and the account has none
+	};
+
+	/// the name of a level in the database, the forms and the audit trail
+	static KStringView GetName  (Level Asked);
+	/// @return the level of a name, Relaxed if it is none
+	static Level       FromName (KStringView sName);
+	/// the level as the pages show it
+	static KStringView GetLabel (Level Asked);
+	/// add sMethod to the methods of a sign-in, unless it is one of them
+	static void        AddMethod(std::vector<KString>& Methods, KStringView sMethod);
+	static bool        HasMethod(const std::vector<KString>& Methods, KStringView sMethod);
+	/// what a sign-in with Methods lacks for a level
+	/// @param bHasPasskey has the account a passkey?
+	static Missing     GetMissing(Level Asked, bool bHasPasskey, const std::vector<KString>& Methods);
+
+}; // KSSOdSignIn
+
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 /// SQLite user directory. Beyond the OIDC UserStore interface (VerifyPassword +
 /// GetClaims) it offers the management operations the provider's own UI needs.
@@ -104,6 +152,19 @@ public:
 	/// assignment and the user has none; otherwise allow and return any assigned
 	/// roles as { "roles": [...] }.
 	bool AuthorizeClientAccess(KStringView sUsername, KStringView sClientID, KJSON& jClientClaims) override;
+	/// is the sign-in enough for the level of the client, see GetMissing()
+	bool AcceptAuthentication(KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods) override;
+
+	// --- the level of a sign-in (see KSSOdSignIn) ---
+	/// the level of an application, or of the pages of kssod itself for an empty sClientID
+	KSSOdSignIn::Level   GetSignInLevel(KStringView sClientID);
+	/// What a sign-in of sUsername with Methods lacks at sClientID, or at the pages
+	/// of kssod itself for an empty sClientID.
+	/// @param bWithPassword the user signs in with the password now. An account that
+	/// requires a passkey then has the level PasskeyLight wherever the level is
+	/// lower. A login session that exists is not measured by that.
+	KSSOdSignIn::Missing GetMissing    (KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods,
+	                                    bool bWithPassword = false);
 
 	// --- user management ---
 	/// create an invited account, i.e. one without a password: its user sets the
@@ -400,6 +461,7 @@ public:
 		// the type is spelled fully qualified on purpose
 		KOpenIDServer::ClientStore::Client Client;
 		bool                               bRequireAssignment { false };
+		KSSOdSignIn::Level                 SignInLevel        { KSSOdSignIn::Relaxed };
 	};
 
 	explicit KSSOdClientStore(KString sDatabase) : m_sDatabase(std::move(sDatabase)) {}
@@ -408,14 +470,16 @@ public:
 	bool Lookup(KStringView sClientID, Client& Out) override;
 
 	// --- management ---
-	bool        AddClient   (const Client& Client, bool bRequireAssignment = false);
+	bool        AddClient   (const Client& Client, bool bRequireAssignment = false,
+	                         KSSOdSignIn::Level SignInLevel = KSSOdSignIn::Relaxed);
 	/// update an existing client's settings (the client_id is the key and is not
 	/// changed). The secret hash is only touched when bUpdateSecret is true - so a
 	/// blank secret field on the edit form keeps the current secret.
-	bool        UpdateClient(const Client& Client, bool bRequireAssignment, bool bUpdateSecret);
+	bool        UpdateClient(const Client& Client, bool bRequireAssignment, bool bUpdateSecret,
+	                         KSSOdSignIn::Level SignInLevel);
 	bool        DeleteClient(KStringView sClientID);
 	bool        Exists      (KStringView sClientID);
-	/// fetch a single client plus its require-assignment flag, for the edit form
+	/// fetch a single client plus its kssod-specific policy, for the edit form
 	bool        LookupInfo  (KStringView sClientID, ClientInfo& Out);
 	std::size_t Count       ();
 	std::vector<ClientInfo> List();
@@ -531,6 +595,11 @@ public:
 	/// convenience.
 	bool    ForcePwOnRevert()          { return Get("revert_force_pw") != "0"; } // absent/'' -> on
 	bool    SetForcePwOnRevert(bool b) { return Set("revert_force_pw", b ? "1" : "0"); }
+
+	/// the level of a sign-in at the pages of kssod itself, the account and the
+	/// admin pages (see KSSOdSignIn). Relaxed unless an administrator raised it.
+	KSSOdSignIn::Level GetOwnLevel();
+	bool               SetOwnLevel(KSSOdSignIn::Level Asked);
 
 	/// the watchdog's knobs (see KSSOdWatchdog)
 	struct Alerts

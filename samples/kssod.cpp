@@ -103,6 +103,15 @@
 // its second step. Without the passkey, a mailed link that the user confirms with
 // the password turns the requirement off again, or an administrator does.
 //
+// Every application has a level for the sign-in (see KSSOdSignIn), which an
+// administrator chooses on the page of the application. "Relaxed" is the sign-in
+// described so far. With "Passkey", an account that has a passkey signs in with
+// it, its password alone is not enough. "High security" asks for the password and
+// a passkey. The pages of kssod itself have a level of their own, in the settings.
+// The login session keeps how its user signed in: an application with a higher
+// level than the session has shown sends the user to the login page, which asks
+// for what is missing.
+//
 // Without --demo, an empty database gets an administrator 'admin' without a
 // password, and every start prints a setup link for it until it has one. New
 // users choose their own password with a setup link as well: kssod mails it when
@@ -169,14 +178,26 @@ public:
 		KString sMethod;        ///< "totp", "email" or "passkey"
 		KString sEmailCodeHash; ///< for "email": the hash of the code we mailed
 		bool    bValid { false };
+		std::vector<KString> Methods {}; ///< what the sign-in has shown before this step
 	};
 
+	// Methods is what the sign-in has shown before the step, see KSSOdSignIn
+
 	/// second factor is the authenticator app (verified against the stored secret)
-	KString BeginTotp (KStringView sUsername)                        { return Insert(sUsername, "totp",  {}); }
+	KString BeginTotp (KStringView sUsername, std::vector<KString> Methods)
+	{
+		return Insert(sUsername, "totp", {}, std::move(Methods));
+	}
 	/// second factor is a one-time code we emailed; we keep only its hash
-	KString BeginEmail(KStringView sUsername, KStringView sCodeHash) { return Insert(sUsername, "email", sCodeHash); }
-	/// second factor is a passkey of the account
-	KString BeginPasskey(KStringView sUsername)                      { return Insert(sUsername, "passkey", {}); }
+	KString BeginEmail(KStringView sUsername, KStringView sCodeHash, std::vector<KString> Methods)
+	{
+		return Insert(sUsername, "email", sCodeHash, std::move(Methods));
+	}
+	/// the next step is a passkey of the account
+	KString BeginPasskey(KStringView sUsername, std::vector<KString> Methods)
+	{
+		return Insert(sUsername, "passkey", {}, std::move(Methods));
+	}
 
 	/// look up a still-valid token without consuming it (so a wrong code can be
 	/// retried within the TTL)
@@ -186,7 +207,7 @@ public:
 		auto it = m_Pending.find(KString(sToken));
 		if (it == m_Pending.end())                   return {};
 		if (it->second.tExpires < KUnixTime::now()) { m_Pending.erase(it); return {}; }
-		return Pending{ it->second.sUsername, it->second.sMethod, it->second.sEmailCodeHash, true };
+		return Pending{ it->second.sUsername, it->second.sMethod, it->second.sEmailCodeHash, true, it->second.Methods };
 	}
 
 	/// replace the emailed code (used when the user asks to resend it) - refused
@@ -270,17 +291,20 @@ private:
 		uint16_t  iFailures { 0 };
 		uint16_t  iResends  { 0 };
 		KString   sChallenge {};  ///< for "passkey": of the request that the browser runs
+		std::vector<KString> Methods {};
 	};
 
 	static constexpr uint16_t MaxFailures { 5 };
 	static constexpr uint16_t MaxResends  { 3 };
 
-	KString Insert(KStringView sUsername, KStringView sMethod, KStringView sCodeHash)
+	KString Insert(KStringView sUsername, KStringView sMethod, KStringView sCodeHash, std::vector<KString> Methods)
 	{
 		KString sToken = KSHA256(kGetRandom(32)).HexDigest();
 		std::lock_guard<std::mutex> Lock(m_Mutex);
 		Sweep();
-		m_Pending[sToken] = Entry{ KString(sUsername), KString(sMethod), KString(sCodeHash), KUnixTime::now() + m_TTL };
+		auto& New   = m_Pending[sToken];
+		New         = Entry{ KString(sUsername), KString(sMethod), KString(sCodeHash), KUnixTime::now() + m_TTL };
+		New.Methods = std::move(Methods);
 		return sToken;
 	}
 
@@ -747,6 +771,31 @@ KString CurrentUser(KRESTServer& HTTP, KSession& Session)
 	if (!Session.Validate(sToken, &Record)) return {};
 	return Record.sUsername;
 }
+
+//-----------------------------------------------------------------------------
+/// the current OP login session
+/// @return false if not signed in
+bool CurrentSession(KRESTServer& HTTP, KSession& Session, KSession::Record& Record)
+//-----------------------------------------------------------------------------
+{
+	KStringView sToken = HTTP.GetCookie(Session.GetCookieName());
+
+	return !sToken.empty() && Session.Validate(sToken, &Record);
+}
+
+//-----------------------------------------------------------------------------
+/// A login session that a sign-in can add to: its user is on the way to an
+/// application, or to the pages of kssod itself, that may ask for more than the
+/// session has shown.
+struct StepUp
+//-----------------------------------------------------------------------------
+{
+	KString              sUsername;
+	KString              sClientID;  ///< the application, empty for the pages of kssod itself
+	std::vector<KString> Methods;    ///< what the session has shown
+	KSSOdSignIn::Missing Missing { KSSOdSignIn::Nothing }; ///< what it lacks there
+	bool                 bValid  { false };
+};
 
 #if DEKAF2_HAS_USER_AGENT_PARSER
 //-----------------------------------------------------------------------------
@@ -1556,6 +1605,92 @@ int main(int argc, char** argv)
 			throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
 		};
 
+		// The session of this browser, if a sign-in can add to it. It cannot when an
+		// application asks for a new sign-in (prompt=login, max_age, a force-login
+		// client): that one starts with nothing.
+		auto GetStepUp = [&Server, &pSession, &pUsers](KRESTServer& HTTP) -> StepUp
+		{
+			StepUp           Step;
+			KSession::Record Record;
+
+			if (!CurrentSession(HTTP, *pSession, Record))
+			{
+				return Step;
+			}
+
+			Step.sClientID = Server.PendingClientID(HTTP);
+
+			if (!Step.sClientID.empty() && !Server.IsStepUpPending(HTTP))
+			{
+				return Step;
+			}
+
+			Step.sUsername = Record.sUsername;
+			Step.Methods   = KOpenIDServer::GetAuthenticationMethods(Record);
+			Step.Missing   = pUsers->GetMissing(Step.sUsername, Step.sClientID, Step.Methods);
+			Step.bValid    = true;
+
+			return Step;
+		};
+
+		// what the session of this browser has shown, if a sign-in of sUser adds to it
+		auto ShownBefore = [&GetStepUp](KRESTServer& HTTP, KStringView sUser) -> std::vector<KString>
+		{
+			auto Step = GetStepUp(HTTP);
+
+			if (!Step.bValid || Step.sUsername != sUser)
+			{
+				return {};
+			}
+
+			return Step.Methods;
+		};
+
+		// The pages of kssod itself have a level, too (see KSSOdSettingsStore::GetOwnLevel()).
+		// A session that has shown less goes to the login page, which asks for what
+		// is missing. Without a session the routes send the browser there themselves.
+		auto CheckCrossSite = Settings.PostRouteCallback;
+
+		Settings.PostRouteCallback = [CheckCrossSite, &pSession, &pUsers, &Redirect](KRESTServer& HTTP)
+		{
+			CheckCrossSite(HTTP);
+
+			const auto& sPath    = HTTP.Request.Resource.Path.get();
+			bool        bAccount = sPath.starts_with("/account");
+
+			if (!bAccount && !sPath.starts_with("/admin"))
+			{
+				return;
+			}
+
+			KSession::Record Record;
+
+			if (!CurrentSession(HTTP, *pSession, Record))
+			{
+				return;
+			}
+
+			switch (pUsers->GetMissing(Record.sUsername, "", KOpenIDServer::GetAuthenticationMethods(Record)))
+			{
+				case KSSOdSignIn::Nothing:
+					return;
+
+				case KSSOdSignIn::NewPasskey:
+					// the account page is where the user adds the passkey
+					if (bAccount)
+					{
+						return;
+					}
+					break;
+
+				case KSSOdSignIn::Password:
+				case KSSOdSignIn::Passkey:
+					break;
+			}
+
+			Redirect(HTTP, "/login");
+		};
+
 		// a new setup link for an invited account, and the page that answers the
 		// administrator. With a relay and an address on the account the link goes by
 		// mail, and the administrator never sees it. Otherwise the administrator
@@ -1791,18 +1926,60 @@ int main(int argc, char** argv)
 		// the login page. It names the application that sent the user here and waits
 		// for the sign-in: the client of the parked authorize request, which is one
 		// of the registered clients.
-		auto ShowLogin = [&Server, &pSettings](KRESTServer& HTTP, KStringView sError,
-		                                       uint16_t iStatus = KHTTPError::H2xx_OK, bool bPasskeyFirst = false)
+		// A user who signed in with a passkey alone, where the password is asked for
+		// as well, gets the form for the password of that account only.
+		auto ShowLogin = [&Server, &pSettings, &GetStepUp](KRESTServer& HTTP, KStringView sError,
+		                                                   uint16_t iStatus = KHTTPError::H2xx_OK, bool bPasskeyFirst = false)
 		{
-			RenderLogin(HTTP, sError, pSettings->SmtpConfigured(), iStatus, bPasskeyFirst, Server.PendingClientID(HTTP));
+			auto Step = GetStepUp(HTTP);
+
+			RenderLogin(HTTP, sError, pSettings->SmtpConfigured(), iStatus, bPasskeyFirst, Server.PendingClientID(HTTP),
+			            (Step.bValid && Step.Missing == KSSOdSignIn::Password) ? Step.sUsername : KString{});
 		};
 
 		Routes.AddRoute("/login").Get(
-			[&pSession, &Server, &Redirect, &ShowLogin](KRESTServer& HTTP)
+			[&Server, &Pending2FA, &Redirect, &ShowLogin, &GetStepUp](KRESTServer& HTTP)
 		{
-			// a signed-in user only gets the form when an authorize request is parked
-			// for re-authentication (prompt=login, max_age, a force-login client)
-			if (!CurrentUser(HTTP, *pSession).empty() && Server.PendingClientID(HTTP).empty()) Redirect(HTTP, "/");
+			// A signed-in user gets the form when an authorize request is parked for a
+			// new sign-in (prompt=login, max_age, a force-login client). Else the page
+			// asks for what the session lacks, if anything.
+			auto Step = GetStepUp(HTTP);
+
+			if (Step.bValid)
+			{
+				switch (Step.Missing)
+				{
+					case KSSOdSignIn::Nothing:
+					{
+						if (Step.sClientID.empty())
+						{
+							Redirect(HTTP, "/");
+						}
+
+						// the session is enough by now, e.g. after a change of the level
+						auto sLocation = Server.CompleteLogin(HTTP, Step.sUsername, Step.Methods);
+						Redirect(HTTP, sLocation.empty() ? KString("/") : sLocation);
+						break;
+					}
+
+					case KSSOdSignIn::Password:
+						ShowLogin(HTTP, "");
+						return;
+
+					case KSSOdSignIn::Passkey:
+						RenderPasskeyStep(HTTP, Pending2FA.BeginPasskey(Step.sUsername, Step.Methods), Step.sClientID);
+						return;
+
+					case KSSOdSignIn::NewPasskey:
+						RenderInfo(HTTP, "A passkey is needed",
+						           kFormat("{} asks for a passkey, and your account has none yet. Add one on your "
+						                   "account page, then come back.",
+						                   Step.sClientID.empty() ? KString(kFormat("This part of {}", ServiceName())) : Step.sClientID),
+						           "/account", "Your account");
+						return;
+				}
+			}
+
 			ShowLogin(HTTP, "", KHTTPError::H2xx_OK, /*bPasskeyFirst=*/!HTTP.GetCookie(s_sPasskeyCookie).empty());
 		});
 
@@ -1824,10 +2001,10 @@ int main(int argc, char** argv)
 
 		// kicks off the email-OTP step: mint a code, mail it, remember its hash.
 		// shared by POST /login and the "resend" route.
-		auto BeginEmailOtp = [&pUsers, &pSettings, &Pending2FA](KStringView sUser) -> KString
+		auto BeginEmailOtp = [&pUsers, &pSettings, &Pending2FA](KStringView sUser, std::vector<KString> Methods) -> KString
 		{
 			KString sCode  = KTOTP::GenerateNumericCode(6);
-			KString sToken = Pending2FA.BeginEmail(sUser, KTOTP::HashCode(sCode));
+			KString sToken = Pending2FA.BeginEmail(sUser, KTOTP::HashCode(sCode), std::move(Methods));
 			KString sErr;
 			SendMail(pSettings->GetSmtp(), pUsers->GetEmail(sUser), kFormat("Your {} sign-in code", ServiceName()),
 			         kFormat("Your sign-in code is {}\r\n\r\nIt expires in 5 minutes. "
@@ -1836,7 +2013,7 @@ int main(int argc, char** argv)
 		};
 
 		Routes.AddRoute("/login").Post(
-			[&Server, &pUsers, &pSettings, &Pending2FA, &BeginEmailOtp, &LoginThrottle, &Log, &RememberPasskey, &ShowLogin](KRESTServer& HTTP)
+			[&Server, &pUsers, &pSettings, &Pending2FA, &BeginEmailOtp, &LoginThrottle, &Log, &RememberPasskey, &ShowLogin, &ShownBefore](KRESTServer& HTTP)
 		{
 			const auto& Q = HTTP.GetQueryParms();
 			KString sUser = Q["username"];
@@ -1861,27 +2038,44 @@ int main(int argc, char** argv)
 
 			LoginThrottle.Reset(sUser);
 
-			// an account that requires a passkey shows one now, whatever its other
-			// second factors are
-			if (pUsers->IsPasskeyRequired(sUser) && !pUsers->ListPasskeys(sUser).empty())
+			// what this sign-in has shown, together with the session that it adds to
+			auto Methods   = ShownBefore(HTTP, sUser);
+			bool bStepUp   = !Methods.empty();
+			auto sClientID = Server.PendingClientID(HTTP);
+
+			KSSOdSignIn::AddMethod(Methods, s_sMethodPassword);
+
+			// where the application, the pages of kssod or the account itself ask for
+			// the passkey of the account, the user shows it now, whatever the other
+			// second factors of the account are
+			if (pUsers->GetMissing(sUser, sClientID, Methods, /*bWithPassword=*/true) == KSSOdSignIn::Passkey)
 			{
 				Log(HTTP, "auth.password", "ok", "", sUser, {{ "next", "passkey" }});
-				RenderPasskeyStep(HTTP, Pending2FA.BeginPasskey(sUser));
+				RenderPasskeyStep(HTTP, Pending2FA.BeginPasskey(sUser, std::move(Methods)), sClientID);
 				return;
 			}
 
-			// who signs in with the password gets the form first the next time, too
-			RememberPasskey(HTTP, false);
+			// a passkey verified its user, and needs no second factor
+			bool bSecondFactor = !KSSOdSignIn::HasMethod(Methods, s_sMethodPasskey)
+			                  && !KSSOdSignIn::HasMethod(Methods, s_sMethodTotp)
+			                  && !KSSOdSignIn::HasMethod(Methods, s_sMethodEmail);
+
+			if (!KSSOdSignIn::HasMethod(Methods, s_sMethodPasskey))
+			{
+				// who signs in with the password gets the form first the next time, too
+				RememberPasskey(HTTP, false);
+			}
+
 			// password ok - demand the second factor (if any) before the session
 			// cookie is issued (CompleteLogin runs only after step two). An
 			// authenticator app takes precedence over email codes.
-			if (pUsers->HasTotp(sUser))
+			if (bSecondFactor && pUsers->HasTotp(sUser))
 			{
 				Log(HTTP, "auth.password", "ok", "", sUser, {{ "next", "totp" }});
-				RenderTwoFactor(HTTP, Pending2FA.BeginTotp(sUser), "totp", "", false);
+				RenderTwoFactor(HTTP, Pending2FA.BeginTotp(sUser, std::move(Methods)), "totp", "", false);
 				return;
 			}
-			if (pUsers->HasEmailOtp(sUser))
+			if (bSecondFactor && pUsers->HasEmailOtp(sUser))
 			{
 				// without a mail relay the code cannot be sent. The sign-in fails then,
 				// it does not go ahead with the password alone.
@@ -1894,11 +2088,11 @@ int main(int argc, char** argv)
 					return;
 				}
 				Log(HTTP, "auth.password", "ok", "", sUser, {{ "next", "email" }});
-				RenderTwoFactor(HTTP, BeginEmailOtp(sUser), "email", "", false);
+				RenderTwoFactor(HTTP, BeginEmailOtp(sUser, std::move(Methods)), "email", "", false);
 				return;
 			}
-			Log(HTTP, "auth.login", "ok", sUser, sUser, {{ "factors", 1 }});
-			HTTP.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(HTTP, sUser));
+			Log(HTTP, "auth.login", "ok", sUser, sUser, {{ "factors", 1 }, { "step_up", bStepUp }});
+			HTTP.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(HTTP, sUser, Methods));
 			throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
 		}).Parse(KRESTRoute::WWWFORM);
 
@@ -1940,7 +2134,9 @@ int main(int argc, char** argv)
 
 			Pending2FA.Consume(sPending);
 			Log(HTTP, "auth.login", "ok", P.sUsername, P.sUsername, {{ "factors", 2 }, { "method", P.sMethod }});
-			HTTP.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(HTTP, P.sUsername));
+			// the names of the two steps are those of the methods
+			KSSOdSignIn::AddMethod(P.Methods, P.sMethod);
+			HTTP.Response.Headers.Set(KHTTPHeader::LOCATION, Server.CompleteLogin(HTTP, P.sUsername, P.Methods));
 			throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
 		}).Parse(KRESTRoute::WWWFORM);
 
@@ -1963,7 +2159,7 @@ int main(int argc, char** argv)
 		});
 
 		Routes.AddRoute("/login/passkey").Post(
-			[&Server, &pUsers, &PasskeyConfig, &PendingPasskeys, &LoginThrottle, &Log, &RememberPasskey](KRESTServer& HTTP)
+			[&Server, &pUsers, &PasskeyConfig, &PendingPasskeys, &LoginThrottle, &Log, &RememberPasskey, &ShownBefore](KRESTServer& HTTP)
 		{
 			KString sIP = HTTP.GetRemoteIP();
 
@@ -2009,16 +2205,23 @@ int main(int argc, char** argv)
 
 			Log(HTTP, "auth.login", "ok", Passkey.sUsername, Passkey.sUsername, {{ "factors", 2 }, { "method", "passkey" }});
 
-			auto sLocation = Server.CompleteLogin(HTTP, Passkey.sUsername);
+			// Where the password is asked for as well, the session of this sign-in is
+			// not enough yet: the browser comes back to the login page then.
+			auto Methods = ShownBefore(HTTP, Passkey.sUsername);
+
+			KSSOdSignIn::AddMethod(Methods, s_sMethodPasskey);
+
+			auto sLocation = Server.CompleteLogin(HTTP, Passkey.sUsername, Methods);
 
 			RememberPasskey(HTTP, true);
 
 			HTTP.json.tx["redirect"] = sLocation.empty() ? KString("/") : sLocation;
 		});
 
-		// ---- the passkey as the step after the password, for an account that requires
-		// one: the browser is asked for the passkeys of this account only. The page
-		// script runs both requests, as for the sign-in with a passkey alone.
+		// ---- the passkey as a step of its own, after the password or on top of a
+		// session, where the application, the pages of kssod or the account ask for it:
+		// the browser is asked for the passkeys of this account only. The page script
+		// runs both requests, as for the sign-in with a passkey alone.
 		Routes.AddRoute("/login/2fa/passkey/options").Post(
 			[&pUsers, &PasskeyConfig, &Pending2FA](KRESTServer& HTTP)
 		{
@@ -2111,9 +2314,14 @@ int main(int argc, char** argv)
 			pUsers->UpdatePasskey(Passkey.Credential);
 			Pending2FA.Consume(sPending);
 
-			Log(HTTP, "auth.login", "ok", P.sUsername, P.sUsername, {{ "factors", 3 }, { "method", "password+passkey" }});
+			bool bPassword = KSSOdSignIn::HasMethod(P.Methods, s_sMethodPassword);
 
-			auto sLocation = Server.CompleteLogin(HTTP, P.sUsername);
+			Log(HTTP, "auth.login", "ok", P.sUsername, P.sUsername,
+			    {{ "factors", bPassword ? 3 : 2 }, { "method", bPassword ? "password+passkey" : "passkey" }});
+
+			KSSOdSignIn::AddMethod(P.Methods, s_sMethodPasskey);
+
+			auto sLocation = Server.CompleteLogin(HTTP, P.sUsername, P.Methods);
 
 			// the next sign-in in this browser starts with the passkey
 			RememberPasskey(HTTP, true);
@@ -2124,13 +2332,25 @@ int main(int argc, char** argv)
 		// the passkey step without a passkey at hand: a link to the user's mailbox,
 		// confirmed with the password (see /passkey-reset), or the administrator has to help
 		Routes.AddRoute("/login/2fa/passkey/lost").Post(
-			[&Log, &pUsers, &Pending2FA, &NoMailReason, &MailPasskeyReset, PasskeyResetHold, &ShowLogin](KRESTServer& HTTP)
+			[&Log, &Server, &pUsers, &Pending2FA, &NoMailReason, &MailPasskeyReset, PasskeyResetHold, &ShowLogin](KRESTServer& HTTP)
 		{
 			auto P = Pending2FA.Peek(HTTP.GetQueryParms()["pending"]);
 
 			if (!P.bValid || P.sMethod != "passkey")
 			{
 				ShowLogin(HTTP, "Your sign-in timed out. Please sign in again.", KHTTPError::H4xx_NOTAUTH);
+				return;
+			}
+
+			// the link turns off the requirement of the account, not the level of an
+			// application or of the pages of kssod
+			if (pUsers->GetSignInLevel(Server.PendingClientID(HTTP)) != KSSOdSignIn::Relaxed)
+			{
+				Log(HTTP, "account.passkey.required", "lost_level", "", P.sUsername);
+				RenderInfo(HTTP, "Ask your administrator",
+				           "Where you sign in asks for your passkey, and that cannot be turned off for your "
+				           "account. Please ask your administrator for help.",
+				           "/login", "Back to sign in");
 				return;
 			}
 
@@ -3400,7 +3620,8 @@ int main(int argc, char** argv)
 		{
 			KString sUser;
 			if (!GateAdmin(HTTP, *pSession, *pUsers, sUser)) return;
-			RenderSettings(HTTP, sUser, pSettings->GetSmtp(), sSettingsFile, pSettings->LoadAlerts(), {}, false, pSettings->ForcePwOnRevert());
+			RenderSettings(HTTP, sUser, pSettings->GetSmtp(), sSettingsFile, pSettings->LoadAlerts(), {}, false,
+			               pSettings->ForcePwOnRevert(), pSettings->GetOwnLevel());
 		});
 
 		// security policy toggle: force a password reset when an email-change takeover
@@ -3411,11 +3632,26 @@ int main(int argc, char** argv)
 			KString sUser;
 			if (!GateAdmin(HTTP, *pSession, *pUsers, sUser)) return;
 
-			bool bForce = !HTTP.GetQueryParms()["force_pw_on_revert"].empty();
+			const auto& Q        = HTTP.GetQueryParms();
+			auto        OwnLevel = KSSOdSignIn::FromName(Q["own_level"]);
+
+			// the account page is where a passkey is added: an administrator without
+			// one would not come back to these pages
+			if (OwnLevel == KSSOdSignIn::High && pUsers->ListPasskeys(sUser).empty())
+			{
+				RenderSettings(HTTP, sUser, pSettings->GetSmtp(), sSettingsFile, pSettings->LoadAlerts(),
+				               "Add a passkey to your own account first: without one you could not open these pages again.",
+				               true, pSettings->ForcePwOnRevert(), pSettings->GetOwnLevel(), KHTTPError::H4xx_BADREQUEST);
+				return;
+			}
+
+			bool bForce = !Q["force_pw_on_revert"].empty();
 			pSettings->SetForcePwOnRevert(bForce);
-			Log(HTTP, "admin.settings.security", "ok", sUser, "", {{ "force_pw_on_revert", bForce }});
+			pSettings->SetOwnLevel(OwnLevel);
+			Log(HTTP, "admin.settings.security", "ok", sUser, "",
+			    {{ "force_pw_on_revert", bForce }, { "own_level", KSSOdSignIn::GetName(OwnLevel) }});
 			RenderSettings(HTTP, sUser, pSettings->GetSmtp(), sSettingsFile, pSettings->LoadAlerts(), "Security settings saved.", false,
-			               pSettings->ForcePwOnRevert());
+			               pSettings->ForcePwOnRevert(), pSettings->GetOwnLevel());
 		}).Parse(KRESTRoute::WWWFORM);
 
 		// fire a one-off test message to confirm the relay actually works
@@ -3435,7 +3671,7 @@ int main(int argc, char** argv)
 			Log(HTTP, "admin.settings.alerts", "ok", sUser, "",
 			    {{ "enabled", A.bEnabled }, { "cooldown_h", A.Cooldown.hours().count() }, { "daily_max", A.iDailyMax }, { "digest", A.bDigest }});
 			RenderSettings(HTTP, sUser, pSettings->GetSmtp(), sSettingsFile, A, "Alert settings saved.", false,
-			               pSettings->ForcePwOnRevert());
+			               pSettings->ForcePwOnRevert(), pSettings->GetOwnLevel());
 		}).Parse(KRESTRoute::WWWFORM);
 
 		Routes.AddRoute("/admin/settings/test").Post(
@@ -3454,7 +3690,7 @@ int main(int argc, char** argv)
 			RenderSettings(HTTP, sUser, Smtp, sSettingsFile, pSettings->LoadAlerts(),
 			               bOK ? kFormat("Test email sent to {}.", sTo)
 			                   : kFormat("Could not send: {}", sErr),
-			               !bOK, pSettings->ForcePwOnRevert(), bOK ? 200 : KHTTPError::H4xx_BADREQUEST);
+			               !bOK, pSettings->ForcePwOnRevert(), pSettings->GetOwnLevel(), bOK ? 200 : KHTTPError::H4xx_BADREQUEST);
 		}).Parse(KRESTRoute::WWWFORM);
 
 		// ----- audit trail -----
@@ -3997,7 +4233,8 @@ int main(int argc, char** argv)
 				{ "require_assignment", Q["require_assignment"] },
 				{ "force_login",        Q["force_login"]        },
 				{ "max_auth_age",       Q["max_auth_age"]       },
-				{ "access_ttl",         Q["access_ttl"]         }
+				{ "access_ttl",         Q["access_ttl"]         },
+				{ "auth_level",         Q["auth_level"]         }
 			};
 
 			KStringView sError;
@@ -4016,12 +4253,15 @@ int main(int argc, char** argv)
 			{
 				Client.sClientSecretHash = KPasswordHash().GenerateHash(sSecret);
 			}
-			if (!pClients->AddClient(Client, bRequire))
+			auto SignInLevel = KSSOdSignIn::FromName(Q["auth_level"]);
+
+			if (!pClients->AddClient(Client, bRequire, SignInLevel))
 			{
 				RenderClients(HTTP, sUser, *pClients, "Could not register the client.", true, KHTTPError::H5xx_ERROR, Prefill);
 				return;
 			}
-			Log(HTTP, "admin.client.add", "ok", sUser, sClientID, {{ "public", bPublic }, { "require_assignment", bRequire }});
+			Log(HTTP, "admin.client.add", "ok", sUser, sClientID,
+			    {{ "public", bPublic }, { "require_assignment", bRequire }, { "auth_level", KSSOdSignIn::GetName(SignInLevel) }});
 			// seed the client's declared role catalog (Azure appRoles style)
 			KSimpleSpacedWords SupportedRoles(Q["supported_roles"]);
 			for (KStringView sRole : *SupportedRoles)
@@ -4058,6 +4298,7 @@ int main(int argc, char** argv)
 				                        : Info.Client.MaxAuthAge.ToString(KDuration::Format::Condensed, KDuration::BaseInterval::Seconds) },
 				{ "access_ttl",         Info.Client.AccessTTL.IsZero() ? KString{}
 				                        : Info.Client.AccessTTL.ToString(KDuration::Format::Condensed, KDuration::BaseInterval::Seconds) },
+				{ "auth_level",         KSSOdSignIn::GetName(Info.SignInLevel) },
 			};
 			RenderClientEdit(HTTP, sUser, sClientID, Values);
 		});
@@ -4117,6 +4358,7 @@ int main(int argc, char** argv)
 				{ "force_login",        Q["force_login"]        },
 				{ "max_auth_age",       Q["max_auth_age"]       },
 				{ "access_ttl",         Q["access_ttl"]         },
+				{ "auth_level",         Q["auth_level"]         },
 			};
 
 			// a confidential client must end up with a secret: either a new one was
@@ -4139,12 +4381,16 @@ int main(int argc, char** argv)
 			if (bPublic)               { bUpdateSecret = true; Client.sClientSecretHash.clear(); }
 			else if (!sSecret.empty()) { bUpdateSecret = true; Client.sClientSecretHash = KPasswordHash().GenerateHash(sSecret); }
 
-			if (!pClients->UpdateClient(Client, bRequire, bUpdateSecret))
+			auto SignInLevel = KSSOdSignIn::FromName(Q["auth_level"]);
+
+			if (!pClients->UpdateClient(Client, bRequire, bUpdateSecret, SignInLevel))
 			{
 				RenderClientEdit(HTTP, sUser, sClientID, Values, "Could not save the changes.", true, KHTTPError::H5xx_ERROR);
 				return;
 			}
-			Log(HTTP, "admin.client.edit", "ok", sUser, sClientID, {{ "public", bPublic }, { "require_assignment", bRequire }, { "secret_updated", bUpdateSecret }});
+			Log(HTTP, "admin.client.edit", "ok", sUser, sClientID,
+			    {{ "public", bPublic }, { "require_assignment", bRequire }, { "secret_updated", bUpdateSecret },
+			     { "auth_level", KSSOdSignIn::GetName(SignInLevel) }});
 			Redirect(HTTP, "/admin/clients");
 		}).Parse(KRESTRoute::WWWFORM);
 

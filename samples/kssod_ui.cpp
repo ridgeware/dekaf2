@@ -413,6 +413,26 @@ void LabeledTextArea(KHTMLNode Parent, KStringView sLabel, KStringView sName,
 }
 
 //-----------------------------------------------------------------------------
+/// the choice of the level of a sign-in (see KSSOdSignIn), with its explanation
+void SignInLevelSelect(KHTMLNode Parent, KStringView sLabel, KStringView sName, KSSOdSignIn::Level Selected)
+//-----------------------------------------------------------------------------
+{
+	auto Label = Parent.Add<html::Element>("label");
+	Label.AddText(sLabel);
+	auto Select = Label.Add<html::Select>(sName);
+
+	for (auto Level : { KSSOdSignIn::Relaxed, KSSOdSignIn::PasskeyLight, KSSOdSignIn::High })
+	{
+		Select.Add<html::Option>(KSSOdSignIn::GetLabel(Level), KSSOdSignIn::GetName(Level)).SetSelected(Level == Selected);
+	}
+
+	Parent.Add<html::Paragraph>(html::Classes{"help"})
+	      .AddText("Relaxed: the password, with the second step of the account if it has one. "
+	               "Passkey: an account that has a passkey signs in with it, its password alone is not enough. "
+	               "High security: the password and a passkey - an account without a passkey has to add one first.");
+}
+
+//-----------------------------------------------------------------------------
 // form-repopulation helpers: on a validation error the POST handler re-renders
 // the page and passes the submitted values back in, so nothing the admin typed
 // is lost. An empty Prefill (the GET case) falls back to the field defaults.
@@ -474,11 +494,11 @@ void RenderLanding(KRESTServer& HTTP)
 
 //-----------------------------------------------------------------------------
 void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint16_t iStatus, bool bPasskeyFirst,
-                 KStringView sClientID)
+                 KStringView sClientID, KStringView sPasswordOf)
 //-----------------------------------------------------------------------------
 {
 	// with an error to show, the form has to be in sight
-	if (!sError.empty())
+	if (!sError.empty() || !sPasswordOf.empty())
 	{
 		bPasskeyFirst = false;
 	}
@@ -505,6 +525,29 @@ void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint
 	}
 
 	Msg(CB, sError, true);
+
+	if (!sPasswordOf.empty())
+	{
+		// the passkey is shown already, what is missing is the password of the account
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "You signed in with your passkey. Here your password is asked for as well.");
+
+		auto Form = CB.Add<html::Form>("/login");
+		Form.SetMethod(html::Form::POST);
+
+		auto Username = LabeledInput(Form, "Username", "username", html::Input::TEXT);
+		Username.SetValue(sPasswordOf);
+		Username.SetAttribute("readonly", true);
+		Username.SetAttribute("autocomplete", "username");
+
+		auto Password = LabeledInput(Form, "Password", "password", html::Input::PASSWORD);
+		Password.SetAttribute("autocomplete", "current-password");
+		Password.SetAutofocus(true);
+		Form.Add<html::Button>("Sign in");
+
+		SendPage(HTTP, Page, iStatus);
+		return;
+	}
 
 	// a passkey signs in without a user name and a password (see PASSKEY_JS). Its
 	// button stands above the form: a phone lays its offer of saved passwords over
@@ -607,7 +650,7 @@ void RenderTwoFactor(KRESTServer& HTTP, KStringView sPending, KStringView sMetho
 }
 
 //-----------------------------------------------------------------------------
-void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending)
+void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending, KStringView sClientID)
 //-----------------------------------------------------------------------------
 {
 	html::Page Page("Confirm with your passkey", "en");
@@ -615,8 +658,16 @@ void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending)
 	auto Card = Body.Add<html::ui::Card>("Confirm with your passkey");
 	auto CB   = Card.Body();
 
+	if (!sClientID.empty())
+	{
+		// what for: the application that waits for the sign-in
+		auto App = CB.Add<html::Paragraph>(html::Classes{"help"});
+		App.AddText("to continue to ");
+		App.Add<html::Strong>(sClientID);
+	}
+
 	CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
-	    "Your account signs in only with a passkey. Your browser asks for it now: for the one on this "
+	    "This sign-in needs your passkey. Your browser asks for it now: for the one on this "
 	    "device, or for the one on your phone, with a QR code that you scan.");
 
 	// the message of the page script (see PASSKEY_JS), which asks for the passkey
@@ -1448,7 +1499,7 @@ void RenderAudit(KRESTServer& HTTP, KStringView sAdmin, const KSSOdAuditStore::F
 /// set, every email feature stays off. sMsg reports the result of an action.
 void RenderSettings(KRESTServer& HTTP, KStringView sUser, const KSSOdSettingsStore::Smtp& Smtp,
                     KStringView sSettingsFile, const KSSOdSettingsStore::Alerts& Alerts,
-                    KStringView sMsg, bool bError, bool bForcePwOnRevert, uint16_t iStatus)
+                    KStringView sMsg, bool bError, bool bForcePwOnRevert, KSSOdSignIn::Level OwnLevel, uint16_t iStatus)
 //-----------------------------------------------------------------------------
 {
 	html::Page Page("Email settings", "en");
@@ -1522,6 +1573,8 @@ void RenderSettings(KRESTServer& HTTP, KStringView sUser, const KSSOdSettingsSto
 		    "If an email change happens via a hijacked session and is later reverted from the old "
 		    "address, the attacker may already have reset the password. On (recommended) makes the "
 		    "revert force a fresh password; off is more convenient but less safe.");
+		// the level of the pages of kssod itself. Every application has its own.
+		SignInLevelSelect(SF, kFormat("Sign-in to the account and admin pages of {}", ServiceName()), "own_level", OwnLevel);
 		SF.Add<html::Button>("Save security settings", html::Button::SUBMIT, html::Classes{"secondary"});
 	}
 
@@ -1857,7 +1910,7 @@ void RenderClients(KRESTServer& HTTP, KStringView sUser, KSSOdClientStore& Clien
 	           "its tokens, and \"Edit\" to change an app's settings.");
 
 	auto Table = LB.Add<html::ui::Table>(html::Classes{});
-	Table.Headers({ "Client ID", "Type", "Redirect URIs", "Scopes", "Access", "Users & roles", "" });
+	Table.Headers({ "Client ID", "Type", "Redirect URIs", "Scopes", "Access", "Sign-in", "Users & roles", "" });
 
 	for (const auto& Info : Clients.List())
 	{
@@ -1873,6 +1926,8 @@ void RenderClients(KRESTServer& HTTP, KStringView sUser, KSSOdClientStore& Clien
 		auto AccessCell = Row.Add<html::TableData>(Info.bRequireAssignment ? "Assigned only" : "All users");
 		AccessCell.SetAttribute("title", Info.bRequireAssignment ? "Only assigned users can sign in"
 		                                                         : "Any signed-in user can sign in");
+		// what the sign-in has to show
+		Row.Add<html::TableData>(KSSOdSignIn::GetLabel(Info.SignInLevel));
 		// button-link to the per-client user assignment + role management page
 		Row.Add<html::TableData>()
 		   .Add<html::Link>(KStringView{}, "Manage").SetLink(QueryLink("/admin/clients/access", "client_id", Client.sClientID), false)
@@ -1942,6 +1997,7 @@ void RenderClients(KRESTServer& HTTP, KStringView sUser, KSSOdClientStore& Clien
 		Label.Add<html::Input>("force_login", "1", html::Input::CHECKBOX).SetChecked(PrefillChecked(Prefill, "force_login"));
 		Label.AddText("Always ask for the password (skip single sign-on for this app)");
 	}
+	SignInLevelSelect(Form, "Sign-in", "auth_level", KSSOdSignIn::FromName(PrefillVal(Prefill, "auth_level")));
 	LabeledInput(Form, "Re-authenticate if login older than — e.g. 30m, 1h, 2h30m (0 = no limit)", "max_auth_age", html::Input::TEXT, /*bRequired=*/false).SetValue(PrefillVal(Prefill, "max_auth_age"));
 	Form.Add<html::Paragraph>(html::Classes{"help"})
 	    .AddText("Forces a fresh login when the single sign-on session is older than this, even if the user is still signed in. "
@@ -2007,6 +2063,7 @@ void RenderClientEdit(KRESTServer& HTTP, KStringView sUser, KStringView sClientI
 		Label.Add<html::Input>("force_login", "1", html::Input::CHECKBOX).SetChecked(PrefillChecked(Values, "force_login"));
 		Label.AddText("Always ask for the password (skip single sign-on for this app)");
 	}
+	SignInLevelSelect(Form, "Sign-in", "auth_level", KSSOdSignIn::FromName(PrefillVal(Values, "auth_level")));
 	LabeledInput(Form, "Re-authenticate if login older than — e.g. 30m, 1h, 2h30m (0 = no limit)", "max_auth_age", html::Input::TEXT, /*bRequired=*/false).SetValue(PrefillVal(Values, "max_auth_age"));
 	Form.Add<html::Paragraph>(html::Classes{"help"})
 	    .AddText("Forces a fresh login when the single sign-on session is older than this, even if the user is still signed in. "

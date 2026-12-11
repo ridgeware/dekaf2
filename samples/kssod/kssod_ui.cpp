@@ -520,10 +520,15 @@ void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint
 		bPasskeyFirst = false;
 	}
 
-	// say where the user signs in, once the service has a name of its own
+	// say what the sign-in is for: the application that sent the user here, else
+	// the service, once it has a name of its own
 	KString sTitle = "Sign in";
 
-	if (ServiceName() != s_sProgramName)
+	if (!sClientID.empty())
+	{
+		sTitle += kFormat(" to continue to {}", sClientID);
+	}
+	else if (ServiceName() != s_sProgramName)
 	{
 		sTitle += kFormat(" to {}", ServiceName());
 	}
@@ -532,14 +537,6 @@ void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint
 	auto Body = BeginPage(Page, /*sUser=*/{}, /*bAdmin=*/false);
 	auto Card = Body.Add<html::ui::Card>(sTitle);
 	auto CB   = Card.Body();
-
-	if (!sClientID.empty())
-	{
-		// and what for: the application that sent the user here
-		auto App = CB.Add<html::Paragraph>(html::Classes{"help"});
-		App.AddText("to continue to ");
-		App.Add<html::Strong>(sClientID);
-	}
 
 	Msg(CB, sError, true);
 

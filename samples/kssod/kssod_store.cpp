@@ -240,12 +240,45 @@ bool KSSOdSignIn::HasMethod(const std::vector<KString>& Methods, KStringView sMe
 void KSSOdSignIn::AddMethod(std::vector<KString>& Methods, KStringView sMethod)
 //-----------------------------------------------------------------------------
 {
+	// the mark of more than one factor stays the last name
+	Methods.erase(std::remove(Methods.begin(), Methods.end(), s_sMethodMulti), Methods.end());
+
 	if (!HasMethod(Methods, sMethod))
 	{
 		Methods.push_back(sMethod);
 	}
 
+	bool bPasskey = HasMethod(Methods, s_sMethodPasskey);
+
+	if (bPasskey && !HasMethod(Methods, s_sMethodPresence))
+	{
+		Methods.push_back(s_sMethodPresence);
+	}
+
+	// a passkey verified its user, and is two factors by itself
+	if (bPasskey || (HasMethod(Methods, s_sMethodPassword) && HasMethod(Methods, s_sMethodCode)))
+	{
+		Methods.push_back(s_sMethodMulti);
+	}
+
 } // AddMethod
+
+//-----------------------------------------------------------------------------
+bool KSSOdSignIn::IsSignIn(const std::vector<KString>& Methods)
+//-----------------------------------------------------------------------------
+{
+	for (const auto& sMethod : Methods)
+	{
+		if (sMethod != s_sMethodPassword && sMethod != s_sMethodCode     && sMethod != s_sMethodPasskey
+		 && sMethod != s_sMethodPresence && sMethod != s_sMethodMulti)
+		{
+			return false;
+		}
+	}
+
+	return !Methods.empty();
+
+} // IsSignIn
 
 //-----------------------------------------------------------------------------
 KSSOdSignIn::Missing KSSOdSignIn::GetMissing(Level Asked, bool bHasPasskey, const std::vector<KString>& Methods)
@@ -429,7 +462,8 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"  auth_utc     integer not null default 0,"
 		"  expires_utc  integer not null default 0,"
 		"  family       text    not null default '',"
-		"  absolute_utc integer not null default 0"
+		"  absolute_utc integer not null default 0,"
+		"  amr          text    not null default ''"   // how the user signed in, the names separated by spaces
 		")",
 		"create index if not exists kssod_refresh_tokens_subject on kssod_refresh_tokens(subject)",
 		"create index if not exists kssod_refresh_tokens_family  on kssod_refresh_tokens(family)",
@@ -484,6 +518,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"alter table kssod_users add column user_handle text not null default ''",
 		"alter table kssod_users add column passkey_required integer not null default 0",
 		"alter table kssod_users add column passkey_offered integer not null default 0",
+		"alter table kssod_refresh_tokens add column amr text not null default ''",
 	};
 
 	for (const auto sSQL : s_sDDL)
@@ -1894,7 +1929,9 @@ bool KSSOdUserStore::AuthorizeClientAccess(KStringView sUsername, KStringView sC
 bool KSSOdUserStore::AcceptAuthentication(KStringView sUsername, KStringView sClientID, const std::vector<KString>& Methods)
 //-----------------------------------------------------------------------------
 {
-	return GetMissing(sUsername, sClientID, Methods) == KSSOdSignIn::Nothing;
+	// a session from before the sign-in methods were kept has none, or other
+	// names: the user signs in again, so that every id_token says how
+	return KSSOdSignIn::IsSignIn(Methods) && GetMissing(sUsername, sClientID, Methods) == KSSOdSignIn::Nothing;
 
 } // AcceptAuthentication
 
@@ -2222,8 +2259,8 @@ bool KSSOdGrantStore::SaveRefresh(const Refresh& Rec)
 	if (!db.IsOpen()) return false;
 
 	return static_cast<bool>(db.ExecSQL(
-		"insert or replace into kssod_refresh_tokens (token_hash, client_id, scope, subject, auth_utc, expires_utc, family, absolute_utc) "
-		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+		"insert or replace into kssod_refresh_tokens (token_hash, client_id, scope, subject, auth_utc, expires_utc, family, absolute_utc, amr) "
+		"values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
 		RefreshTokenHash(Rec.sToken),
 		Rec.sClientID,
 		Rec.sScope,
@@ -2231,7 +2268,8 @@ bool KSSOdGrantStore::SaveRefresh(const Refresh& Rec)
 		static_cast<int64_t>(Rec.tAuthTime.to_time_t()),
 		static_cast<int64_t>(Rec.tExpiry.to_time_t()),
 		Rec.sFamily,
-		static_cast<int64_t>(Rec.tAbsoluteExpiry.to_time_t())));
+		static_cast<int64_t>(Rec.tAbsoluteExpiry.to_time_t()),
+		kJoined(Rec.Methods, " ")));
 
 } // SaveRefresh
 
@@ -2253,7 +2291,7 @@ bool KSSOdGrantStore::TakeRefresh(KStringView sToken, Refresh& Out)
 	auto Txn = db.BeginTransaction();
 
 	{
-		auto Query = Txn.ExecQuery("select client_id, scope, subject, auth_utc, expires_utc, family, absolute_utc "
+		auto Query = Txn.ExecQuery("select client_id, scope, subject, auth_utc, expires_utc, family, absolute_utc, amr "
 		                           "from kssod_refresh_tokens where token_hash=?1", sHash);
 		if (!Query.Next()) return false;
 
@@ -2266,11 +2304,23 @@ bool KSSOdGrantStore::TakeRefresh(KStringView sToken, Refresh& Out)
 		Out.tExpiry         = KUnixTime::from_time_t(Row.Col(5).Int64());
 		Out.sFamily         = Row.Col(6).String();
 		Out.tAbsoluteExpiry = KUnixTime::from_time_t(Row.Col(7).Int64());
+
+		KString sMethods    = Row.Col(8).String();
+
+		Out.Methods.clear();
+
+		for (auto sMethod : sMethods.Split(' '))
+		{
+			Out.Methods.push_back(sMethod);
+		}
 	}
 
 	if (Txn.ExecSQL("delete from kssod_refresh_tokens where token_hash=?1", sHash).AffectedRows() != 1) return false;
 
-	return Txn.Commit();
+	// A token from before the sign-in methods were kept is used up like any other,
+	// but not accepted: its id_token could not say how the user signed in. The user
+	// signs in again.
+	return Txn.Commit() && KSSOdSignIn::IsSignIn(Out.Methods);
 
 } // TakeRefresh
 

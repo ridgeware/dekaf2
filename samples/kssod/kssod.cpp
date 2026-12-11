@@ -124,6 +124,12 @@
 // link creates a new one. Where only the account requires it, the link turns the
 // requirement off. An account that kssod cannot mail gets the link for a new
 // passkey from an administrator.
+// The id_token says how the user signed in, in its claim "amr": "pwd" for the
+// password, "otp" for a code (authenticator app, backup code or mail), "pop" and
+// "user" for a passkey, and "mfa" for more than one factor, which a passkey is
+// by itself. The names are registered ones, see s_sMethodPassword in
+// kssod_store.h. A refresh token or a session from a version that did not keep
+// the methods is not accepted for an application: the user signs in again.
 //
 // Without --demo, an empty database gets an administrator 'admin' without a
 // password, and every start prints a setup link for it until it has one. New
@@ -1662,7 +1668,9 @@ int main(int argc, char** argv)
 			Step.sUsername = Record.sUsername;
 			Step.Methods   = KOpenIDServer::GetAuthenticationMethods(Record);
 			Step.Missing   = pUsers->GetMissing(Step.sUsername, Step.sClientID, Step.Methods);
-			Step.bValid    = true;
+			// a session that does not say how the user signed in adds nothing: an
+			// application gets a new sign-in (see KSSOdUserStore::AcceptAuthentication())
+			Step.bValid    = Step.sClientID.empty() || KSSOdSignIn::IsSignIn(Step.Methods);
 
 			return Step;
 		};
@@ -1795,7 +1803,7 @@ int main(int argc, char** argv)
 				return PasskeyProof::Passkey;
 			}
 
-			if (KSSOdSignIn::HasMethod(Methods, s_sMethodTotp) || KSSOdSignIn::HasMethod(Methods, s_sMethodEmail))
+			if (KSSOdSignIn::HasMethod(Methods, s_sMethodCode))
 			{
 				return PasskeyProof::Enough;
 			}
@@ -2287,8 +2295,7 @@ int main(int argc, char** argv)
 
 			// a passkey verified its user, and needs no second factor
 			bool bSecondFactor = !KSSOdSignIn::HasMethod(Methods, s_sMethodPasskey)
-			                  && !KSSOdSignIn::HasMethod(Methods, s_sMethodTotp)
-			                  && !KSSOdSignIn::HasMethod(Methods, s_sMethodEmail);
+			                  && !KSSOdSignIn::HasMethod(Methods, s_sMethodCode);
 
 			if (!KSSOdSignIn::HasMethod(Methods, s_sMethodPasskey))
 			{
@@ -2362,8 +2369,8 @@ int main(int argc, char** argv)
 			}
 
 			Pending2FA.Consume(sPending);
-			// the names of the two steps are those of the methods
-			KSSOdSignIn::AddMethod(P.Methods, P.sMethod);
+			// the code of the app, a backup code or the mailed code
+			KSSOdSignIn::AddMethod(P.Methods, s_sMethodCode);
 			FinishPassword(HTTP, P.sUsername, P.Methods, {{ "factors", 2 }, { "method", P.sMethod }});
 		}).Parse(KRESTRoute::WWWFORM);
 

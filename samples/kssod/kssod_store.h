@@ -71,12 +71,32 @@ using namespace dekaf2;
 /// @returns false and fills sError on failure.
 bool KSSOdInitDatabase(KString sDatabase, KString& sError);
 
-/// the methods of a sign-in, as the login session keeps them (see
-/// KOpenIDServer::CompleteLogin())
+/// The methods of a sign-in, as the login session keeps them (see
+/// KOpenIDServer::CompleteLogin()) and as the id_token names them in its claim
+/// "amr". All of them are registered names (RFC 8176, and "pop" from OpenID
+/// Connect EAP ACR Values 1.0), so that an application can compare them:
+///
+///   | the user showed                          | amr                              |
+///   |------------------------------------------|----------------------------------|
+///   | the password                             | pwd                              |
+///   | the password and a code                  | pwd, otp, mfa                    |
+///   | a passkey                                | pop, user, mfa                   |
+///   | the password and a passkey               | pwd, pop, user, mfa              |
+///   | the password, a code and a new passkey   | pwd, otp, pop, user, mfa         |
+///
+/// A code is one of the authenticator app, a backup code, or a code sent by mail:
+/// there is no registered name for the latter two, and "otp" is what other
+/// providers use for them. A passkey is the proof of possession of a key ("pop"),
+/// which does not say whether hardware holds the key - kssod does not ask the
+/// authenticator for an attestation. "user" is the presence of the user, which
+/// every passkey response shows. kssod accepts a passkey only with the
+/// verification of the user (PIN, fingerprint, face), and does not learn which
+/// of them it was. That makes a passkey two factors by itself, hence "mfa".
 constexpr KStringView s_sMethodPassword = "pwd";
-constexpr KStringView s_sMethodTotp     = "totp";
-constexpr KStringView s_sMethodEmail    = "email";
-constexpr KStringView s_sMethodPasskey  = "passkey";
+constexpr KStringView s_sMethodCode     = "otp";
+constexpr KStringView s_sMethodPasskey  = "pop";
+constexpr KStringView s_sMethodPresence = "user"; ///< comes with s_sMethodPasskey
+constexpr KStringView s_sMethodMulti    = "mfa";  ///< more than one factor
 
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 /// What a sign-in has to show. Every application has a level, the pages of
@@ -110,9 +130,14 @@ public:
 	static Level       FromName (KStringView sName);
 	/// the level as the pages show it
 	static KStringView GetLabel (Level Asked);
-	/// add sMethod to the methods of a sign-in, unless it is one of them
+	/// add what the user showed to the methods of a sign-in, with the names that
+	/// follow from it
+	/// @param sMethod s_sMethodPassword, s_sMethodCode or s_sMethodPasskey
 	static void        AddMethod(std::vector<KString>& Methods, KStringView sMethod);
 	static bool        HasMethod(const std::vector<KString>& Methods, KStringView sMethod);
+	/// @return true if Methods are the methods of a sign-in as AddMethod() builds
+	/// them: not empty, and no other names
+	static bool        IsSignIn (const std::vector<KString>& Methods);
 	/// what a sign-in with Methods lacks for a level
 	/// @param bHasPasskey has the account a passkey?
 	static Missing     GetMissing(Level Asked, bool bHasPasskey, const std::vector<KString>& Methods);

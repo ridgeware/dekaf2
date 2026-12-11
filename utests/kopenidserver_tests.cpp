@@ -1346,6 +1346,68 @@ TEST_CASE("KOpenIDServer")
 			CHECK ( ResponseBody(Drive("GET", "/login", C.Header())) == "test-client|false" );
 		}
 	}
+
+	SECTION("the id_token names how the user signed in")
+	{
+		// the claims of the id_token of a token response
+		auto IdClaims = [](const KJSON& jTokens) -> KJSON
+		{
+			auto Parts = kjson::GetStringRef(jTokens, "id_token").Split<std::vector<KString>>('.');
+
+			if (Parts.size() != 3)
+			{
+				return {};
+			}
+
+			return kjson::Parse(KBase64Url::Decode(Parts[1]));
+		};
+
+		auto RefreshBody = [](KStringView sRefreshToken)
+		{
+			return kFormat("grant_type=refresh_token&refresh_token={}&client_id=test-client&client_secret=test-secret", sRefreshToken);
+		};
+
+		KJSON jBoth = KJSON::array({ "pwd", "otp" });
+
+		SECTION("in the claim amr, also after a refresh")
+		{
+			CookieJar C;
+			C.Apply(Drive("GET", sAuthorizeQuery, C.Header()));
+			KString r = Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd%20otp");
+			C.Apply(r);
+
+			auto jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(URLParam(FirstHeader(r, "Location"), "code")))));
+			CHECK ( IdClaims(jTokens)("amr") == jBoth );
+
+			jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", RefreshBody(kjson::GetStringRef(jTokens, "refresh_token")))));
+			CHECK ( IdClaims(jTokens)("amr") == jBoth );
+
+			jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", RefreshBody(kjson::GetStringRef(jTokens, "refresh_token")))));
+			CHECK ( IdClaims(jTokens)("amr") == jBoth );
+		}
+
+		SECTION("a code from the running session has the methods of its sign-in")
+		{
+			CookieJar C;
+			C.Apply(Drive("POST", "/login", C.Header(), "username=alice&password=secret&methods=pwd%20otp"));
+
+			KString r = Drive("GET", sAuthorizeQuery, C.Header());
+			auto jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(URLParam(FirstHeader(r, "Location"), "code")))));
+			CHECK ( IdClaims(jTokens)("amr") == jBoth );
+		}
+
+		SECTION("no claim amr for a sign-in without methods")
+		{
+			CookieJar C;
+			C.Apply(Drive("GET", sAuthorizeQuery, C.Header()));
+			KString r = Drive("POST", "/login", C.Header(), "username=alice&password=secret");
+
+			auto jTokens = kjson::Parse(ResponseBody(Drive("POST", "/token", "", CodeBody(URLParam(FirstHeader(r, "Location"), "code")))));
+			auto jClaims = IdClaims(jTokens);
+			CHECK       ( jClaims("sub") == "alice" );
+			CHECK_FALSE ( jClaims.contains("amr") );
+		}
+	}
 }
 
 //=============================================================================

@@ -279,6 +279,7 @@ public:
 			KString   sSubject;       ///< the authenticated user
 			KUnixTime tAuthTime;
 			KUnixTime tExpiry;
+			std::vector<KString> Methods; ///< how the user signed in, see CompleteLogin()
 		};
 		struct Refresh
 		{
@@ -290,6 +291,7 @@ public:
 			KUnixTime tExpiry;
 			KString   sFamily;         ///< the authorization this token descends from - all rotations share it
 			KUnixTime tAbsoluteExpiry; ///< the end of the whole family, rotations do not extend it
+			std::vector<KString> Methods; ///< how the user signed in, see CompleteLogin()
 		};
 		virtual ~GrantStore() = default;
 		virtual bool SaveCode    (const Code& Rec)                  = 0;
@@ -437,8 +439,29 @@ public:
 	///
 	/// A pending request stays parked if UserStore::AcceptAuthentication() refuses
 	/// Methods for its client. The returned URL is Config::sLoginPath then.
-	/// @param Methods how the user signed in, e.g. { "pwd", "otp" }. The names are
-	/// the application's. They are kept with the login session.
+	/// @param Methods how the user signed in, e.g. { "pwd", "otp" }. They are kept
+	/// with the login session, and the id_token names them in its "amr" claim.
+	/// Without methods the id_token has no "amr" claim. Clients compare the names
+	/// as they are, case sensitive: use the registered ones where one fits (IANA
+	/// "Authentication Method Reference Values": RFC 8176, and "pop" from OpenID
+	/// Connect EAP ACR Values 1.0):
+	///   pwd    password
+	///   otp    one-time password (HOTP, TOTP)
+	///   pin    PIN or pattern that unlocks a key on the device
+	///   pop    proof of possession of a key
+	///   hwk    proof of possession of a key that hardware holds
+	///   swk    proof of possession of a key that software holds
+	///   sc     smart card
+	///   user   presence of the user (not a verification)
+	///   mfa    more than one factor, next to the names of the factors
+	///   mca    more than one communication channel
+	///   sms    confirmation by SMS
+	///   tel    confirmation by telephone call
+	///   kba    knowledge-based questions
+	///   fpt, face, iris, retina, vbm   fingerprint, face, iris, retina, voice
+	///   geo    location
+	///   rba    risk-based authentication
+	///   wia    Windows integrated authentication
 	/// @returns the redirect URL, or empty on error (e.g. code could not be stored)
 	KString CompleteLogin (KRESTServer& HTTP, KStringView sUsername, const std::vector<KString>& Methods = {});
 
@@ -521,7 +544,9 @@ private:
 	/// @param tAuthTime when the user actually authenticated (the OP session's
 	/// creation time for a silent-SSO resolution, or "now" for a fresh login) —
 	/// becomes the id_token "auth_time", which RPs rely on for max_age / step-up.
-	DEKAF2_PRIVATE KURL        IssueCodeAndRedirectURL(KRESTServer& HTTP, const AuthRequest& Req, KStringView sSubject, KUnixTime tAuthTime);
+	/// @param Methods how the user signed in, becomes the id_token "amr"
+	DEKAF2_PRIVATE KURL        IssueCodeAndRedirectURL(KRESTServer& HTTP, const AuthRequest& Req, KStringView sSubject, KUnixTime tAuthTime,
+	                                                   const std::vector<KString>& Methods);
 	DEKAF2_PRIVATE void        SetPendingCookie (KRESTServer& HTTP, const AuthRequest& Req);
 	/// non-destructive, read-only lookup of the parked request (shared lock); used to
 	/// render the access-denied interstitial without consuming the pending entry.
@@ -555,11 +580,13 @@ private:
 	/// @param Payload  receives the decoded payload on success
 	/// @returns true if the signature and issuer are valid
 	DEKAF2_PRIVATE bool        VerifyOwnJWT     (KStringView sJWT, KJSON& Payload) const;
+	/// @param Methods how the user signed in, the "amr" claim of the id_token - none without
 	/// @param sFamily the refresh token family (the authorization) the tokens belong to
 	/// @param tAbsoluteExpiry when the family ends - no refresh token is issued beyond it
 	/// @param ClientAccessTTL the access token lifetime of the client, zero for the general one
 	DEKAF2_PRIVATE KJSON       IssueTokens      (KStringView sSubject, KStringView sClientID,
 	                                             KStringView sScope, KStringView sNonce, KUnixTime tAuthTime,
+	                                             const std::vector<KString>& Methods,
 	                                             const KJSON& jClientClaims,
 	                                             KStringView sFamily, KUnixTime tAbsoluteExpiry,
 	                                             KDuration ClientAccessTTL);

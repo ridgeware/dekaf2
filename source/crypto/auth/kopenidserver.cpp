@@ -370,7 +370,8 @@ KOpenIDServer::AuthRequest KOpenIDServer::ParseAuthRequest(KRESTServer& HTTP, KS
 } // ParseAuthRequest
 
 //-----------------------------------------------------------------------------
-KURL KOpenIDServer::IssueCodeAndRedirectURL(KRESTServer& HTTP, const AuthRequest& Req, KStringView sSubject, KUnixTime tAuthTime)
+KURL KOpenIDServer::IssueCodeAndRedirectURL(KRESTServer& HTTP, const AuthRequest& Req, KStringView sSubject, KUnixTime tAuthTime,
+                                            const std::vector<KString>& Methods)
 //-----------------------------------------------------------------------------
 {
 	// per-client access control: the application decides whether this user may
@@ -399,6 +400,7 @@ KURL KOpenIDServer::IssueCodeAndRedirectURL(KRESTServer& HTTP, const AuthRequest
 	Code.sScope         = Req.sScope;
 	Code.sSubject       = sSubject;
 	Code.tAuthTime      = tAuthTime; // the real authentication time, not "now" (see caller)
+	Code.Methods        = Methods;
 	Code.tExpiry        = KUnixTime::now() + m_Config.AuthCodeTTL;
 
 	if (!m_Grants->SaveCode(Code))
@@ -690,7 +692,7 @@ void KOpenIDServer::HandleAuthorize(KRESTServer& HTTP)
 	// authorized: issue the code and bounce back to the client. This is the silent
 	// SSO path (no re-auth happened), so the authentication time is the session's
 	// creation time, NOT now - otherwise auth_time would falsely read as "just now".
-	KURL RedirectURL = IssueCodeAndRedirectURL(HTTP, Req, Session.sUsername, Session.tCreated);
+	KURL RedirectURL = IssueCodeAndRedirectURL(HTTP, Req, Session.sUsername, Session.tCreated, GetAuthenticationMethods(Session));
 	if (RedirectURL.empty())
 	{
 		throw KHTTPError(KHTTPError::H5xx_ERROR, "could not issue authorization code");
@@ -767,7 +769,7 @@ KString KOpenIDServer::CompleteLogin(KRESTServer& HTTP, KStringView sUsername, c
 	if (Req.bValid && ValidateClientRequest(Req, sError))
 	{
 		// fresh interactive login just happened, so the authentication time is now
-		KURL RedirectURL = IssueCodeAndRedirectURL(HTTP, Req, sUsername, KUnixTime::now());
+		KURL RedirectURL = IssueCodeAndRedirectURL(HTTP, Req, sUsername, KUnixTime::now(), Methods);
 		if (!RedirectURL.empty())
 		{
 			return RedirectURL.Serialize();
@@ -969,7 +971,8 @@ KJSON FilterClaimsByScope(const KJSON& Claims, KStringView sScope)
 //-----------------------------------------------------------------------------
 KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
                                  KStringView sScope,   KStringView sNonce,
-                                 KUnixTime tAuthTime,  const KJSON& jClientClaims,
+                                 KUnixTime tAuthTime,  const std::vector<KString>& Methods,
+                                 const KJSON& jClientClaims,
                                  KStringView sFamily,  KUnixTime tAbsoluteExpiry,
                                  KDuration ClientAccessTTL)
 //-----------------------------------------------------------------------------
@@ -1004,6 +1007,18 @@ KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
 	idClaims["iat"]       = tNow.to_time_t();
 	idClaims["exp"]       = (tNow + m_Config.IdTokenTTL).to_time_t();
 	idClaims["auth_time"] = tAuthTime.to_time_t();
+
+	if (!Methods.empty())
+	{
+		// how the user signed in (OIDC Core 2), unchanged by a refresh
+		auto& jMethods = idClaims["amr"] = KJSON::array();
+
+		for (const auto& sMethod : Methods)
+		{
+			jMethods.push_back(sMethod);
+		}
+	}
+
 	if (!sNonce.empty())
 	{
 		idClaims["nonce"] = sNonce;
@@ -1058,6 +1073,7 @@ KJSON KOpenIDServer::IssueTokens(KStringView sSubject, KStringView sClientID,
 		R.sScope          = sScope;
 		R.sSubject        = sSubject;
 		R.tAuthTime       = tAuthTime;
+		R.Methods         = Methods;
 		R.sFamily         = sFamily;
 		R.tAbsoluteExpiry = tAbsoluteExpiry;
 		R.tExpiry         = tNow + m_Config.RefreshTTL;
@@ -1252,7 +1268,7 @@ void KOpenIDServer::HandleToken(KRESTServer& HTTP)
 		if (m_Config.AuditHook) m_Config.AuditHook(HTTP, "sso.token", Code.sSubject, Code.sClientID, true);
 
 		// a new authorization starts a new refresh token family
-		HTTP.json.tx = IssueTokens(Code.sSubject, Code.sClientID, Code.sScope, Code.sNonce, Code.tAuthTime, jClientClaims,
+		HTTP.json.tx = IssueTokens(Code.sSubject, Code.sClientID, Code.sScope, Code.sNonce, Code.tAuthTime, Code.Methods, jClientClaims,
 		                           KBase64Url::Encode(kGetRandom(16)), KUnixTime::now() + m_Config.RefreshAbsoluteTTL,
 		                           Client.AccessTTL);
 		return;
@@ -1333,7 +1349,7 @@ void KOpenIDServer::HandleToken(KRESTServer& HTTP)
 		}
 		if (m_Config.AuditHook) m_Config.AuditHook(HTTP, "sso.refresh", R.sSubject, R.sClientID, true);
 
-		HTTP.json.tx = IssueTokens(R.sSubject, R.sClientID, R.sScope, KStringView{}, R.tAuthTime, jClientClaims,
+		HTTP.json.tx = IssueTokens(R.sSubject, R.sClientID, R.sScope, KStringView{}, R.tAuthTime, R.Methods, jClientClaims,
 		                           sFamily, tAbsoluteExpiry, Client.AccessTTL);
 		return;
 	}

@@ -881,7 +881,7 @@ TunnelLoginResult RunTunnelLogin(KTunnel::Config        WaitingConfig,
 TEST_CASE("KTunnel end to end")
 {
 	// two connections of 256 KB through the tunnel and back, compared byte for
-	// byte - a short version of the load test in samples/ktunnel_test.cpp
+	// byte - a short version of the load test in samples/ktunnel/ktunnel_test.cpp
 	constexpr std::size_t iConnections { 2 };
 	constexpr std::size_t iSize        { 256 * 1024 };
 

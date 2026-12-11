@@ -2977,17 +2977,17 @@ if (DEKAF2_BUILD_SAMPLES)
 
 	# an end to end integrity test for KTunnel - not part of the default build,
 	# it needs a minute to run: cmake --build . --target ktunnel_test
-	add_executable(ktunnel_test EXCLUDE_FROM_ALL samples/ktunnel_test.cpp)
+	add_executable(ktunnel_test EXCLUDE_FROM_ALL samples/ktunnel/ktunnel_test.cpp)
 	target_link_libraries(ktunnel_test dekaf2${DEKAF2_LINK_SHARED})
 
 	if (SQLITE3_FOUND)
 		add_executable(ktunnel
-			samples/ktunnel.cpp
-			samples/ktunnel.h
-			samples/ktunnel_admin.cpp
-			samples/ktunnel_admin.h
-			samples/ktunnel_store.cpp
-			samples/ktunnel_store.h
+			samples/ktunnel/ktunnel.cpp
+			samples/ktunnel/ktunnel.h
+			samples/ktunnel/ktunnel_admin.cpp
+			samples/ktunnel/ktunnel_admin.h
+			samples/ktunnel/ktunnel_store.cpp
+			samples/ktunnel/ktunnel_store.h
 		)
 		target_link_libraries(ktunnel ksqlite${DEKAF2_LINK_SHARED} dekaf2${DEKAF2_LINK_SHARED})
 	else()

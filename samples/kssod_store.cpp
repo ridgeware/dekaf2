@@ -331,6 +331,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"  scheduled_email_by  text    not null default '',"  // ... by this administrator
 		"  user_handle         text    not null default '',"   // names the user for passkey authenticators, base64url
 		"  passkey_required    integer not null default 0,"    // the password signs in only together with a passkey
+		"  passkey_offered     integer not null default 0,"    // a sign-in offered to create a passkey
 		"  created_utc         integer not null default 0"
 		")",
 
@@ -362,7 +363,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"create table if not exists kssod_email_tokens ("
 		"  token_hash  text    not null,"
 		"  username    text    not null,"
-		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'passkey-reset' | 'email-cancel'
+		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'passkey-reset' | 'passkey-setup' | 'email-cancel'
 		"  data        text    not null default '',"   // purpose payload (e.g. the prior email for a 'revert' token)
 		"  expires_utc integer not null default 0,"
 		"  primary key (token_hash)"
@@ -482,6 +483,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"alter table kssod_users add column scheduled_email_by text not null default ''",
 		"alter table kssod_users add column user_handle text not null default ''",
 		"alter table kssod_users add column passkey_required integer not null default 0",
+		"alter table kssod_users add column passkey_offered integer not null default 0",
 	};
 
 	for (const auto sSQL : s_sDDL)
@@ -1368,6 +1370,40 @@ bool KSSOdUserStore::SetPasskeyRequired(KStringView sUsername, bool bRequired)
 } // SetPasskeyRequired
 
 //-----------------------------------------------------------------------------
+bool KSSOdUserStore::WasPasskeyOffered(KStringView sUsername)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READONLY);
+
+	if (!db.IsOpen())
+	{
+		return true;
+	}
+
+	return db.SingleIntQuery("select passkey_offered from kssod_users where username=?1", sUsername) != 0;
+
+} // WasPasskeyOffered
+
+//-----------------------------------------------------------------------------
+bool KSSOdUserStore::SetPasskeyOffered(KStringView sUsername)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READWRITECREATE);
+
+	if (!db.IsOpen())
+	{
+		return false;
+	}
+
+	return static_cast<bool>(db.ExecSQL("update kssod_users set passkey_offered=1 where username=?1", sUsername));
+
+} // SetPasskeyOffered
+
+//-----------------------------------------------------------------------------
 bool KSSOdUserStore::CanRequirePasskey(const std::vector<Passkey>& Passkeys)
 //-----------------------------------------------------------------------------
 {
@@ -1705,6 +1741,7 @@ KString KSSOdUserStore::CreateEmailToken(KStringView sUsername, KStringView sPur
 	               : (sPurpose == "recovery")      ? chrono::hours(1)
 	               : (sPurpose == "totp-reset")    ? chrono::hours(1)
 	               : (sPurpose == "passkey-reset") ? chrono::hours(1)
+	               : (sPurpose == "passkey-setup") ? chrono::hours(1)
 	               : (sPurpose == "revert")        ? chrono::days(7)
 	               : (sPurpose == "setup")         ? chrono::days(7)
 	               :                                 chrono::days(1);

@@ -87,6 +87,7 @@ struct AccountState
 	std::vector<SessionView> Sessions;    ///< this user's live SSO sessions
 	std::vector<KSSOdUserStore::Passkey> Passkeys; ///< this user's passkeys
 	bool        bNeedsPasskey  { false }; ///< the password signs in only together with a passkey
+	bool        bAddNeedsPasskey { false }; ///< another passkey takes a sign-in with one of the account
 	KSSOdUserStore::ScheduledEmail Scheduled; ///< an address change by an administrator that is still waiting
 };
 
@@ -104,14 +105,22 @@ void RenderLanding   (KRESTServer& HTTP);
 /// sign-in, as registered - empty for a sign-in at this service itself
 /// @param sPasswordOf the user who signed in with a passkey, where the password is
 /// asked for as well: the page asks for the password of that account only
+/// @param bNewPasskey the password of sPasswordOf is asked for to create a passkey
 void RenderLogin     (KRESTServer& HTTP, KStringView sError, bool bShowRecovery = false, uint16_t iStatus = 200,
-                      bool bPasskeyFirst = false, KStringView sClientID = {}, KStringView sPasswordOf = {});
+                      bool bPasskeyFirst = false, KStringView sClientID = {}, KStringView sPasswordOf = {},
+                      bool bNewPasskey = false);
 void RenderTwoFactor (KRESTServer& HTTP, KStringView sPending, KStringView sMethod,
                       KStringView sMsg, bool bError, uint16_t iStatus = 200);
 /// the login step that asks for a passkey of the account, after the password or
 /// on top of a session: the page asks the browser for one
 /// @param sClientID the application that waits for the sign-in, empty for none
 void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending, KStringView sClientID = {});
+/// the login step that creates the first passkey of the account
+/// @param sClientID the application that waits for the sign-in, empty for none
+/// @param bOptional the user may go on without a passkey
+/// @param bByMail the passkey takes a link to the email address of the account,
+/// which the page offers to send
+void RenderPasskeyNew(KRESTServer& HTTP, KStringView sPending, KStringView sClientID, bool bOptional, bool bByMail);
 void RenderAccount   (KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSON& Claims,
                       KStringView sMsg, bool bError, const AccountState& St, uint16_t iStatus = 200);
 void Render2FASetup  (KRESTServer& HTTP, KStringView sUser, bool bAdmin,
@@ -153,6 +162,10 @@ void RenderTotpReset (KRESTServer& HTTP, KStringView sToken, KStringView sUserna
 /// user confirms with the password
 void RenderPasskeyReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsername,
                         KStringView sError, uint16_t iStatus = 200);
+
+/// the page behind a mailed link for the first passkey of an account: the user
+/// confirms with the password, and the page asks the browser to create the passkey
+void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername);
 
 // --- admin pages ---
 /// a link that kssod cannot mail, shown to the administrator this once to pass on:

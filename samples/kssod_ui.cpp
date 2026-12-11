@@ -261,20 +261,37 @@ constexpr KStringView PASSKEY_JS =
 	"return kssodPost('/login/2fa/passkey',{pending:t,credential:kssodAssertion(c)});});"
 	"}).then(function(j){try{sessionStorage.removeItem('kssod-passkey-skip');}catch(x){}"
 	"window.location.href=j.redirect||'/';}).catch(kssodPasskeyError);}"
+	// have the authenticator create a passkey from the options of the server: what
+	// it made of them, for the server
+	"function kssodPasskeyCreate(p){p.challenge=kssodBytes(p.challenge);p.user.id=kssodBytes(p.user.id);"
+	"kssodPasskeyIDs(p.excludeCredentials);"
+	"return navigator.credentials.create({publicKey:p}).then(function(c){var r=c.response;"
+	"return {id:c.id,rawId:kssodB64(c.rawId),type:c.type,"
+	"response:{clientDataJSON:kssodB64(r.clientDataJSON),attestationObject:kssodB64(r.attestationObject),"
+	"transports:r.getTransports?r.getTransports():[]}};});}"
 	// add a passkey to the signed-in account, confirmed with the password
 	"function kssodPasskeyAdd(f){kssodPasskeyMsg('');"
-	"kssodPost('/account/passkeys/options',{password:f.password.value}).then(function(o){var p=o.options,ch=p.challenge;"
-	"p.challenge=kssodBytes(ch);p.user.id=kssodBytes(p.user.id);kssodPasskeyIDs(p.excludeCredentials);"
-	"return navigator.credentials.create({publicKey:p}).then(function(c){var r=c.response;"
-	"return kssodPost('/account/passkeys/add',{challenge:ch,name:f.name.value,credential:{id:c.id,rawId:kssodB64(c.rawId),type:c.type,"
-	"response:{clientDataJSON:kssodB64(r.clientDataJSON),attestationObject:kssodB64(r.attestationObject),"
-	"transports:r.getTransports?r.getTransports():[]}}});});"
+	"kssodPost('/account/passkeys/options',{password:f.password.value}).then(function(o){var ch=o.options.challenge;"
+	"return kssodPasskeyCreate(o.options).then(function(c){"
+	"return kssodPost('/account/passkeys/add',{challenge:ch,name:f.name.value,credential:c});});"
 	"}).then(function(){window.location.href='/account';}).catch(kssodPasskeyError);return false;}"
+	// the first passkey of the account, as the last step of a sign-in
+	"function kssodPasskeyNew(f){var t=f.pending.value;kssodPasskeyMsg('');"
+	"kssodPost('/login/passkey/new/options',{pending:t}).then(function(o){"
+	"return kssodPasskeyCreate(o.options).then(function(c){"
+	"return kssodPost('/login/passkey/new',{pending:t,name:f.name.value,credential:c});});"
+	"}).then(function(j){window.location.href=j.redirect||'/';}).catch(kssodPasskeyError);return false;}"
+	// the first passkey of the account, with the mailed link and the password
+	"function kssodPasskeySetup(f){var t=f.token.value;kssodPasskeyMsg('');"
+	"kssodPost('/passkey-setup/options',{token:t,password:f.password.value}).then(function(o){var ch=o.options.challenge;"
+	"return kssodPasskeyCreate(o.options).then(function(c){"
+	"return kssodPost('/passkey-setup/add',{token:t,challenge:ch,name:f.name.value,credential:c});});"
+	"}).then(function(j){window.location.href=j.redirect||'/login';}).catch(kssodPasskeyError);return false;}"
 	// a browser without WebAuthn does not show what it cannot do
 	"document.addEventListener('DOMContentLoaded',function(){"
 	"if(window.PublicKeyCredential){kssodPasskeyStart();kssodPasskeyStep();return;}"
-	"if(document.getElementById('passkey-step'))kssodPasskeyMsg('This browser cannot use passkeys.');"
-	"['passkey-login','passkey-add','passkey-step'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});"
+	"if(document.getElementById('passkey-step')||document.getElementById('passkey-new'))kssodPasskeyMsg('This browser cannot use passkeys.');"
+	"['passkey-login','passkey-add','passkey-step','passkey-new'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});"
 	"kssodShowPassword();});";
 
 // Inline outline icons (Feather-style, stroke=currentColor so they pick up the
@@ -494,7 +511,7 @@ void RenderLanding(KRESTServer& HTTP)
 
 //-----------------------------------------------------------------------------
 void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint16_t iStatus, bool bPasskeyFirst,
-                 KStringView sClientID, KStringView sPasswordOf)
+                 KStringView sClientID, KStringView sPasswordOf, bool bNewPasskey)
 //-----------------------------------------------------------------------------
 {
 	// with an error to show, the form has to be in sight
@@ -528,9 +545,11 @@ void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint
 
 	if (!sPasswordOf.empty())
 	{
-		// the passkey is shown already, what is missing is the password of the account
-		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
-		    "You signed in with your passkey. Here your password is asked for as well.");
+		// the passkey is shown already, what is missing is the password of the
+		// account - or the passkey is missing, and a new one starts with the password
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(bNewPasskey
+		    ? "A passkey is needed here, and your account has none yet. Confirm your password to create one."
+		    : "You signed in with your passkey. Here your password is asked for as well.");
 
 		auto Form = CB.Add<html::Form>("/login");
 		Form.SetMethod(html::Form::POST);
@@ -543,7 +562,7 @@ void RenderLogin(KRESTServer& HTTP, KStringView sError, bool bShowRecovery, uint
 		auto Password = LabeledInput(Form, "Password", "password", html::Input::PASSWORD);
 		Password.SetAttribute("autocomplete", "current-password");
 		Password.SetAutofocus(true);
-		Form.Add<html::Button>("Sign in");
+		Form.Add<html::Button>(bNewPasskey ? "Continue" : "Sign in");
 
 		SendPage(HTTP, Page, iStatus);
 		return;
@@ -810,6 +829,13 @@ void RenderAccount(KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSO
 		}
 	}
 
+	if (St.bAddNeedsPasskey)
+	{
+		// the password alone does not get another way into the account
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "To add another passkey, sign out and sign in with a passkey that you have.");
+	}
+	else
 	{
 		// the page script runs the ceremony (see PASSKEY_JS), the form never posts by itself
 		Page.Head().Add<html::Script>(PASSKEY_JS);
@@ -1227,6 +1253,101 @@ void RenderTotpReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsernam
 	LabeledInput(Form, "Your password", "password", html::Input::PASSWORD).SetAutofocus(true);
 	Form.Add<html::Button>("Remove two-step verification", html::Button::SUBMIT, html::Classes{"danger"});
 	SendPage(HTTP, Page, iStatus);
+}
+
+//-----------------------------------------------------------------------------
+void RenderPasskeyNew(KRESTServer& HTTP, KStringView sPending, KStringView sClientID, bool bOptional, bool bByMail)
+//-----------------------------------------------------------------------------
+{
+	html::Page Page("Create a passkey", "en");
+	auto Body = BeginPage(Page, /*sUser=*/{}, /*bAdmin=*/false);
+	auto Card = Body.Add<html::ui::Card>("Create a passkey");
+	auto CB   = Card.Body();
+
+	if (!sClientID.empty())
+	{
+		// what for: the application that waits for the sign-in
+		auto App = CB.Add<html::Paragraph>(html::Classes{"help"});
+		App.AddText("to continue to ");
+		App.Add<html::Strong>(sClientID);
+	}
+
+	CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(bOptional
+	    ? "A passkey signs you in with the fingerprint, face or PIN of your device: no password, and "
+	      "no code. You can create one now, or go on without."
+	    : "A passkey is needed here, and your account has none yet. Create it now: on this device, "
+	      "or on your phone, with a QR code that you scan.");
+
+	if (bByMail)
+	{
+		// the passkey takes more than the password that the user just typed
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "For your first passkey we send a link to the email address of your account. Open it "
+		    "on the device that shall hold the passkey.");
+
+		auto Send = CB.Add<html::Form>("/login/passkey/new/skip");
+		Send.SetMethod(html::Form::POST);
+		Send.Add<html::Input>("pending", sPending, html::Input::HIDDEN);
+		Send.Add<html::Input>("mail", "1", html::Input::HIDDEN);
+		Send.Add<html::Button>("Send me the link");
+	}
+	else
+	{
+		// the page script runs the ceremony (see PASSKEY_JS), the form never posts by itself
+		Page.Head().Add<html::Script>(PASSKEY_JS);
+		CB.Add<html::Paragraph>(html::Classes{"err"}).SetID("passkey-msg");
+
+		auto F = CB.Add<html::Form>("/login");
+		F.SetMethod(html::Form::POST);
+		F.SetID("passkey-new");
+		F.SetAttribute("onsubmit", "return kssodPasskeyNew(this)");
+		F.Add<html::Input>("pending", sPending, html::Input::HIDDEN);
+		LabeledInput(F, "Name of the passkey", "name", html::Input::TEXT, /*bRequired=*/false)
+			.SetAttribute("placeholder", "e.g. MacBook");
+		F.Add<html::Button>("Create the passkey");
+	}
+
+	if (bOptional)
+	{
+		auto Skip = CB.Add<html::Form>("/login/passkey/new/skip");
+		Skip.SetMethod(html::Form::POST);
+		Skip.Add<html::Input>("pending", sPending, html::Input::HIDDEN);
+		Skip.Add<html::Button>("Not now", html::Button::SUBMIT, html::Classes{"secondary"});
+	}
+
+	CB.Add<html::Paragraph>(html::Classes{"help"}).Add<html::Link>("/login", "Back to sign in");
+
+	SendPage(HTTP, Page);
+}
+
+//-----------------------------------------------------------------------------
+void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername)
+//-----------------------------------------------------------------------------
+{
+	html::Page Page("Create a passkey", "en");
+	auto Body = BeginPage(Page, /*sUser=*/{}, /*bAdmin=*/false);
+	auto Card = Body.Add<html::ui::Card>("Create a passkey");
+	auto CB   = Card.Body();
+
+	CB.Add<html::Paragraph>().AddText(kFormat(
+	    "This creates the first passkey of the account {}, on this device or on your phone. "
+	    "Afterwards you sign in with it.", sUsername));
+
+	// the page script runs the ceremony (see PASSKEY_JS), the form never posts by itself
+	Page.Head().Add<html::Script>(PASSKEY_JS);
+	CB.Add<html::Paragraph>(html::Classes{"err"}).SetID("passkey-msg");
+
+	auto F = CB.Add<html::Form>("/passkey-setup");
+	F.SetMethod(html::Form::POST);
+	F.SetID("passkey-new");
+	F.SetAttribute("onsubmit", "return kssodPasskeySetup(this)");
+	F.Add<html::Input>("token", sToken, html::Input::HIDDEN);
+	LabeledInput(F, "Name of the passkey", "name", html::Input::TEXT, /*bRequired=*/false)
+		.SetAttribute("placeholder", "e.g. MacBook");
+	LabeledInput(F, "Your password", "password", html::Input::PASSWORD).SetAutofocus(true);
+	F.Add<html::Button>("Create the passkey");
+
+	SendPage(HTTP, Page);
 }
 
 //-----------------------------------------------------------------------------

@@ -86,6 +86,7 @@ struct AccountState
 	bool        bSmtp          { false }; ///< an email relay is configured
 	std::vector<SessionView> Sessions;    ///< this user's live SSO sessions
 	std::vector<KSSOdUserStore::Passkey> Passkeys; ///< this user's passkeys
+	bool        bNeedsPasskey  { false }; ///< the password signs in only together with a passkey
 	KSSOdUserStore::ScheduledEmail Scheduled; ///< an address change by an administrator that is still waiting
 };
 
@@ -105,6 +106,9 @@ void RenderLogin     (KRESTServer& HTTP, KStringView sError, bool bShowRecovery 
                       bool bPasskeyFirst = false, KStringView sClientID = {});
 void RenderTwoFactor (KRESTServer& HTTP, KStringView sPending, KStringView sMethod,
                       KStringView sMsg, bool bError, uint16_t iStatus = 200);
+/// the second login step of an account that requires a passkey: the page asks
+/// the browser for one
+void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending);
 void RenderAccount   (KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSON& Claims,
                       KStringView sMsg, bool bError, const AccountState& St, uint16_t iStatus = 200);
 void Render2FASetup  (KRESTServer& HTTP, KStringView sUser, bool bAdmin,
@@ -142,6 +146,10 @@ void RenderEmailCancel(KRESTServer& HTTP, KStringView sToken, KStringView sUsern
 /// confirms with the password
 void RenderTotpReset (KRESTServer& HTTP, KStringView sToken, KStringView sUsername,
                       KStringView sError, uint16_t iStatus = 200);
+/// the page behind a mailed link that turns off the requirement of a passkey: the
+/// user confirms with the password
+void RenderPasskeyReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsername,
+                        KStringView sError, uint16_t iStatus = 200);
 
 // --- admin pages ---
 /// a link that kssod cannot mail, shown to the administrator this once to pass on:
@@ -160,6 +168,7 @@ struct SignInHelp
 	bool bByMail   { false }; ///< a relay and a verified address: links reach the user by mail only
 	bool bTotp     { false }; ///< an authenticator app is the second factor
 	bool bEmailOtp { false }; ///< email codes are the second factor
+	bool bPasskey  { false }; ///< the password signs in only together with a passkey
 };
 void RenderUserEdit  (KRESTServer& HTTP, KStringView sAdmin, KStringView sTargetUser,
                       KStringView sName, KStringView sEmail, const SignInHelp& Help,

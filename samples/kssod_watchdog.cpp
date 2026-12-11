@@ -64,9 +64,11 @@ constexpr KSSOdWatchdog::Rule s_Rules[] =
 	{ "auth.passkey",   "refused",        KSSOdWatchdog::Kind::Alert,  "a registered passkey failed its verification"        , false },
 	{ "auth.recovery",  "throttled",      KSSOdWatchdog::Kind::Alert,  "password recovery throttled"                         , true  },
 	{ "account.2fa.totp", "wrong_password", KSSOdWatchdog::Kind::Alert, "wrong password on a mailed link that removes the authenticator app", false },
+	{ "account.passkey.required", "wrong_password", KSSOdWatchdog::Kind::Alert, "wrong password on a mailed link that turns off the requirement of a passkey", false },
 	// --- oversight: an administrator used the trust placed in them -------------
 	{ "admin.user.reset_link", "shown",   KSSOdWatchdog::Kind::Oversight, "an administrator created a password reset link for an account", false },
 	{ "admin.user.2fa",        "removed", KSSOdWatchdog::Kind::Oversight, "an administrator removed the two-step verification of an account", false },
+	{ "admin.user.passkey",    "removed", KSSOdWatchdog::Kind::Oversight, "an administrator turned off the requirement of a passkey of an account", false },
 	{ "admin.user.email",      "scheduled", KSSOdWatchdog::Kind::Oversight, "an administrator scheduled a change of a confirmed email address", false },
 	{ "account.email.scheduled_cancelled", "", KSSOdWatchdog::Kind::Oversight, "an address change by an administrator was cancelled", false },
 	// --- digest: the configuration moved ---------------------------------------
@@ -80,6 +82,8 @@ constexpr KSSOdWatchdog::Rule s_Rules[] =
 	{ "account.password", "ok",           KSSOdWatchdog::Kind::Digest, "", false },
 	{ "account.setup",  "ok",             KSSOdWatchdog::Kind::Digest, "", false },
 	{ "account.2fa.totp", "reset",        KSSOdWatchdog::Kind::Digest, "", false },
+	{ "account.passkey.required", "off",   KSSOdWatchdog::Kind::Digest, "", false },
+	{ "account.passkey.required", "reset", KSSOdWatchdog::Kind::Digest, "", false },
 	{ "auth.recovery",  "password_reset", KSSOdWatchdog::Kind::Digest, "", false },
 };
 

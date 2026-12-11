@@ -213,6 +213,13 @@ public:
 	bool        UpdatePasskey (const KWebAuthn::Credential& Credential);
 	bool        DeletePasskey (KStringView sUsername, KStringView sCredentialID);
 	std::vector<Passkey> ListPasskeys(KStringView sUsername); ///< oldest first
+	/// does the password sign in only together with a passkey of the account?
+	bool        IsPasskeyRequired (KStringView sUsername);
+	bool        SetPasskeyRequired(KStringView sUsername, bool bRequired);
+	/// May an account with these passkeys require one? With a single passkey on a
+	/// single device, the loss of that device would lock the user out.
+	/// @return true with a passkey that its provider copies to other devices, or with two passkeys
+	static bool CanRequirePasskey (const std::vector<Passkey>& Passkeys);
 
 	// --- email (address, verification, email-OTP-as-2FA) ---
 	KString     GetEmail        (KStringView sUsername);                ///< the user's address ('' if none)
@@ -255,7 +262,7 @@ public:
 	bool        SetEmailVerified(KStringView sUsername, bool bVerified);
 	bool        HasEmailOtp     (KStringView sUsername);                ///< email used as the second factor?
 	bool        SetEmailOtp     (KStringView sUsername, bool bEnabled);
-	/// mint a single-use email token (verify/recovery/revert/setup/totp-reset), store its hash with a
+	/// mint a single-use email token (verify/recovery/revert/setup/totp-reset/passkey-reset), store its hash with a
 	/// purpose-dependent expiry plus an optional payload, and return the plaintext
 	/// for the emailed link. The payload carries purpose data (e.g. the prior email
 	/// address for a 'revert' token, so a completed change can be undone).

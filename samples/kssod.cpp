@@ -97,6 +97,11 @@
 // (--notls), and they may refuse them on a page with a certificate that they do not
 // trust, as the self-signed one is. A new passkey has a key on P-384 (ES384) where
 // the authenticator has that curve, and one on P-256 (ES256) otherwise.
+// The password still signs in an account with passkeys, with its other second
+// factors. A user can turn that off on the account page: the password then signs
+// in only together with a passkey of the account, which the login asks for as
+// its second step. Without the passkey, a mailed link that the user confirms with
+// the password turns the requirement off again, or an administrator does.
 //
 // Without --demo, an empty database gets an administrator 'admin' without a
 // password, and every start prints a setup link for it until it has one. New
@@ -161,15 +166,17 @@ public:
 	struct Pending
 	{
 		KString sUsername;
-		KString sMethod;        ///< "totp" or "email"
+		KString sMethod;        ///< "totp", "email" or "passkey"
 		KString sEmailCodeHash; ///< for "email": the hash of the code we mailed
 		bool    bValid { false };
 	};
 
 	/// second factor is the authenticator app (verified against the stored secret)
-	KString BeginTotp (KStringView sUsername)                       { return Insert(sUsername, "totp",  {}); }
+	KString BeginTotp (KStringView sUsername)                        { return Insert(sUsername, "totp",  {}); }
 	/// second factor is a one-time code we emailed; we keep only its hash
 	KString BeginEmail(KStringView sUsername, KStringView sCodeHash) { return Insert(sUsername, "email", sCodeHash); }
+	/// second factor is a passkey of the account
+	KString BeginPasskey(KStringView sUsername)                      { return Insert(sUsername, "passkey", {}); }
 
 	/// look up a still-valid token without consuming it (so a wrong code can be
 	/// retried within the TTL)
@@ -192,6 +199,43 @@ public:
 		if (++it->second.iResends > MaxResends) return false;
 		it->second.sEmailCodeHash = KString(sCodeHash);
 		return true;
+	}
+
+	/// note the challenge of the passkey request that the browser runs now. It
+	/// replaces the challenge of an earlier request of this login.
+	bool SetChallenge(KStringView sToken, KStringView sChallenge)
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		auto it = m_Pending.find(KString(sToken));
+
+		if (it == m_Pending.end())
+		{
+			return false;
+		}
+
+		it->second.sChallenge = KString(sChallenge);
+
+		return true;
+	}
+
+	/// take the challenge of the passkey request, which works once
+	/// @return the challenge, empty if there is none
+	KString TakeChallenge(KStringView sToken)
+	{
+		std::lock_guard<std::mutex> Lock(m_Mutex);
+
+		auto it = m_Pending.find(KString(sToken));
+
+		if (it == m_Pending.end())
+		{
+			return {};
+		}
+
+		KString sChallenge = std::move(it->second.sChallenge);
+		it->second.sChallenge.clear();
+
+		return sChallenge;
 	}
 
 	/// count a wrong code. A 6 digit code must not be guessable within the TTL:
@@ -225,6 +269,7 @@ private:
 		KUnixTime tExpires;
 		uint16_t  iFailures { 0 };
 		uint16_t  iResends  { 0 };
+		KString   sChallenge {};  ///< for "passkey": of the request that the browser runs
 	};
 
 	static constexpr uint16_t MaxFailures { 5 };
@@ -1607,6 +1652,37 @@ int main(int argc, char** argv)
 			                        "email and tell your administrator.", sDisplayName, sTarget, sIssuer, sToken), sError);
 		};
 
+		// The same goes for the requirement of a passkey: the mailbox must not turn
+		// it off right after it set the password.
+		const KDuration PasskeyResetHold = TotpResetHold;
+
+		// a mailed link that turns off the requirement of a passkey, see /passkey-reset
+		auto MailPasskeyReset = [&pUsers, &pSettings, &sIssuer](KStringView sTarget, KString& sError) -> bool
+		{
+			KString sToken = pUsers->CreateEmailToken(sTarget, "passkey-reset");
+
+			if (sToken.empty())
+			{
+				sError = "could not create the link";
+				return false;
+			}
+
+			KJSON Claims;
+			pUsers->GetClaims(sTarget, Claims);
+			KStringView sDisplayName = kjson::GetStringRef(Claims, "name");
+
+			if (sDisplayName.empty())
+			{
+				sDisplayName = sTarget;
+			}
+
+			return SendMail(pSettings->GetSmtp(), pUsers->GetEmail(sTarget), kFormat("Sign in to {} without your passkey", ServiceName()),
+			                kFormat("Hello {},\r\n\r\nyour account {} signs in only with a passkey. To turn that off, open "
+			                        "this link and confirm with your password:\r\n{}/passkey-reset?token={}\r\n\r\n"
+			                        "The link is valid for one hour. If you did not ask for this, ignore this "
+			                        "email and tell your administrator.", sDisplayName, sTarget, sIssuer, sToken), sError);
+		};
+
 		// half-finished logins (password ok, second factor still owed)
 		PendingTwoFactorStore Pending2FA;
 
@@ -1646,6 +1722,7 @@ int main(int argc, char** argv)
 			St.bSmtp          = pSettings->SmtpConfigured();
 			St.Sessions       = SessionViewsFor(HTTP, *pSession, sUser);
 			St.Passkeys       = pUsers->ListPasskeys(sUser);
+			St.bNeedsPasskey  = pUsers->IsPasskeyRequired(sUser);
 			St.Scheduled      = pUsers->GetScheduledEmail(sUser);
 			return St;
 		};
@@ -1783,6 +1860,16 @@ int main(int argc, char** argv)
 			}
 
 			LoginThrottle.Reset(sUser);
+
+			// an account that requires a passkey shows one now, whatever its other
+			// second factors are
+			if (pUsers->IsPasskeyRequired(sUser) && !pUsers->ListPasskeys(sUser).empty())
+			{
+				Log(HTTP, "auth.password", "ok", "", sUser, {{ "next", "passkey" }});
+				RenderPasskeyStep(HTTP, Pending2FA.BeginPasskey(sUser));
+				return;
+			}
+
 			// who signs in with the password gets the form first the next time, too
 			RememberPasskey(HTTP, false);
 			// password ok - demand the second factor (if any) before the session
@@ -1928,6 +2015,242 @@ int main(int argc, char** argv)
 
 			HTTP.json.tx["redirect"] = sLocation.empty() ? KString("/") : sLocation;
 		});
+
+		// ---- the passkey as the step after the password, for an account that requires
+		// one: the browser is asked for the passkeys of this account only. The page
+		// script runs both requests, as for the sign-in with a passkey alone.
+		Routes.AddRoute("/login/2fa/passkey/options").Post(
+			[&pUsers, &PasskeyConfig, &Pending2FA](KRESTServer& HTTP)
+		{
+			const auto& sPending = HTTP.json.rx("pending").String();
+			auto        P        = Pending2FA.Peek(sPending);
+
+			if (!P.bValid || P.sMethod != "passkey")
+			{
+				throw KHTTPError { KHTTPError::H4xx_NOTAUTH, "Your sign-in timed out. Please sign in again." };
+			}
+
+			std::vector<KString> Allowed;
+
+			for (const auto& Passkey : pUsers->ListPasskeys(P.sUsername))
+			{
+				Allowed.push_back(Passkey.Credential.sID);
+			}
+
+			KWebAuthn WebAuthn(PasskeyConfig);
+			KString   sChallenge;
+			auto      jOptions = WebAuthn.AuthenticationOptions(sChallenge, Allowed);
+
+			if (!Pending2FA.SetChallenge(sPending, sChallenge))
+			{
+				throw KHTTPError { KHTTPError::H4xx_NOTAUTH, "Your sign-in timed out. Please sign in again." };
+			}
+
+			HTTP.json.tx["options"] = std::move(jOptions);
+		});
+
+		Routes.AddRoute("/login/2fa/passkey").Post(
+			[&Server, &pUsers, &PasskeyConfig, &Pending2FA, &LoginThrottle, &Log, &RememberPasskey](KRESTServer& HTTP)
+		{
+			KString sIP = HTTP.GetRemoteIP();
+
+			if (!LoginThrottle.Allowed(sIP))
+			{
+				Log(HTTP, "auth.passkey", "throttled", "", "");
+				throw KHTTPError { KHTTPError::H4xx_TOOMANYREQUESTS, "Too many failed sign-in attempts. Please wait a few minutes and try again." };
+			}
+
+			const auto& sPending    = HTTP.json.rx("pending").String();
+			const auto& jCredential = HTTP.json.rx("credential");
+			auto        P           = Pending2FA.Peek(sPending);
+
+			if (!P.bValid || P.sMethod != "passkey")
+			{
+				Log(HTTP, "auth.2fa", "expired", "", "");
+				throw KHTTPError { KHTTPError::H4xx_NOTAUTH, "Your sign-in timed out. Please sign in again." };
+			}
+
+			// A refusal counts like a wrong code: after too many of them the login starts
+			// over with the password. The log has the reason.
+			auto Fail = [&](KStringView sReason)
+			{
+				LoginThrottle.Failure(sIP);
+
+				if (!Pending2FA.RegisterFailure(sPending))
+				{
+					Log(HTTP, "auth.2fa", "too_many", "", P.sUsername, {{ "method", "passkey" }});
+					throw KHTTPError { KHTTPError::H4xx_NOTAUTH, "Too many failed attempts. Please sign in again." };
+				}
+
+				Log(HTTP, "auth.2fa", "wrong", "", P.sUsername, {{ "method", "passkey" }, { "reason", sReason }});
+				throw KHTTPError { KHTTPError::H4xx_NOTAUTH, "This passkey could not be verified." };
+			};
+
+			auto sChallenge = Pending2FA.TakeChallenge(sPending);
+
+			if (sChallenge.empty())
+			{
+				Fail("no passkey request is open");
+			}
+
+			KSSOdUserStore::Passkey Passkey;
+
+			// the passkey of another account does not finish this login
+			if (!pUsers->GetPasskey(KWebAuthn::GetCredentialID(jCredential), Passkey) || Passkey.sUsername != P.sUsername)
+			{
+				Fail("not a passkey of the account");
+			}
+
+			KWebAuthn WebAuthn(PasskeyConfig);
+
+			if (!WebAuthn.VerifyAuthentication(jCredential, sChallenge, Passkey.Credential))
+			{
+				Fail(WebAuthn.Error());
+			}
+
+			pUsers->UpdatePasskey(Passkey.Credential);
+			Pending2FA.Consume(sPending);
+
+			Log(HTTP, "auth.login", "ok", P.sUsername, P.sUsername, {{ "factors", 3 }, { "method", "password+passkey" }});
+
+			auto sLocation = Server.CompleteLogin(HTTP, P.sUsername);
+
+			// the next sign-in in this browser starts with the passkey
+			RememberPasskey(HTTP, true);
+
+			HTTP.json.tx["redirect"] = sLocation.empty() ? KString("/") : sLocation;
+		});
+
+		// the passkey step without a passkey at hand: a link to the user's mailbox,
+		// confirmed with the password (see /passkey-reset), or the administrator has to help
+		Routes.AddRoute("/login/2fa/passkey/lost").Post(
+			[&Log, &pUsers, &Pending2FA, &NoMailReason, &MailPasskeyReset, PasskeyResetHold, &ShowLogin](KRESTServer& HTTP)
+		{
+			auto P = Pending2FA.Peek(HTTP.GetQueryParms()["pending"]);
+
+			if (!P.bValid || P.sMethod != "passkey")
+			{
+				ShowLogin(HTTP, "Your sign-in timed out. Please sign in again.", KHTTPError::H4xx_NOTAUTH);
+				return;
+			}
+
+			if (!NoMailReason(P.sUsername).empty())
+			{
+				Log(HTTP, "account.passkey.required", "lost_no_mail", "", P.sUsername);
+				RenderInfo(HTTP, "Ask your administrator",
+				           kFormat("{} cannot mail you, so your administrator has to turn off the requirement of a passkey "
+				                   "for you. Afterwards you sign in with your password and can add a new passkey.", ServiceName()),
+				           "/login", "Back to sign in");
+				return;
+			}
+
+			auto tAllowed = pUsers->PasswordResetTime(P.sUsername) + PasskeyResetHold;
+
+			if (KUnixTime::now() < tAllowed)
+			{
+				Log(HTTP, "account.passkey.required", "held", "", P.sUsername);
+				RenderInfo(HTTP, "Not yet possible",
+				           kFormat("Your password was reset by email recently. So that the mailbox alone cannot open "
+				                   "the account, the requirement of a passkey can be turned off by email only from {} on.",
+				                   kFormTimestamp(KUTCTime(tAllowed), "{:%Y-%m-%d %H:%M} UTC")),
+				           "/login", "Back to sign in");
+				return;
+			}
+
+			KString sErr;
+
+			if (!MailPasskeyReset(P.sUsername, sErr))
+			{
+				RenderInfo(HTTP, "Could not send the link", sErr, "/login", "Back to sign in", KHTTPError::H5xx_ERROR);
+				return;
+			}
+
+			Log(HTTP, "account.passkey.required", "reset_sent", "", P.sUsername);
+			RenderInfo(HTTP, "Check your email",
+			           "We sent a link to the email address of your account. With it and your password you "
+			           "can sign in without a passkey again. It is valid for one hour.",
+			           "/login", "Back to sign in");
+		}).Parse(KRESTRoute::WWWFORM);
+
+		Routes.AddRoute("/passkey-reset").Get(
+			[&pUsers](KRESTServer& HTTP)
+		{
+			// the token is only looked at here, it is used up on submit
+			KStringView sToken  = HTTP.GetQueryParms()["token"];
+			KString     sTarget = pUsers->LookupEmailToken(sToken, "passkey-reset");
+
+			if (sTarget.empty())
+			{
+				RenderInfo(HTTP, "Link not valid", "This link is invalid, has expired or was already used.",
+				           "/login", "Sign in");
+				return;
+			}
+
+			RenderPasskeyReset(HTTP, sToken, sTarget, {});
+		});
+
+		Routes.AddRoute("/passkey-reset").Post(
+			[&Log, &pUsers, &LoginThrottle, PasskeyResetHold](KRESTServer& HTTP)
+		{
+			const auto& Q       = HTTP.GetQueryParms();
+			KStringView sToken  = Q["token"];
+			KString     sTarget = pUsers->LookupEmailToken(sToken, "passkey-reset");
+			KString     sIP     = HTTP.GetRemoteIP();
+
+			if (sTarget.empty())
+			{
+				RenderInfo(HTTP, "Link not valid", "This link is invalid, has expired or was already used.",
+				           "/login", "Sign in");
+				return;
+			}
+
+			if (!LoginThrottle.Allowed(sTarget) || !LoginThrottle.Allowed(sIP))
+			{
+				Log(HTTP, "account.passkey.required", "throttled", "", sTarget);
+				RenderPasskeyReset(HTTP, sToken, sTarget, "Too many wrong passwords. Please wait a few minutes and try again.",
+				                   KHTTPError::H4xx_TOOMANYREQUESTS);
+				return;
+			}
+
+			// the mailbox proves one factor, the password the other - unless the
+			// password itself came from the mailbox a short while ago
+			auto tAllowed = pUsers->PasswordResetTime(sTarget) + PasskeyResetHold;
+
+			if (KUnixTime::now() < tAllowed)
+			{
+				Log(HTTP, "account.passkey.required", "held", "", sTarget);
+				RenderPasskeyReset(HTTP, sToken, sTarget,
+				                   kFormat("Your password was reset by email recently. So that the mailbox alone cannot "
+				                           "open the account, this is possible only from {} on.",
+				                           kFormTimestamp(KUTCTime(tAllowed), "{:%Y-%m-%d %H:%M} UTC")),
+				                   KHTTPError::H4xx_FORBIDDEN);
+				return;
+			}
+
+			if (!pUsers->VerifyPassword(sTarget, Q["password"]))
+			{
+				LoginThrottle.Failure(sTarget);
+				LoginThrottle.Failure(sIP);
+				Log(HTTP, "account.passkey.required", "wrong_password", "", sTarget);
+				RenderPasskeyReset(HTTP, sToken, sTarget, "The password is not correct.", KHTTPError::H4xx_NOTAUTH);
+				return;
+			}
+
+			if (pUsers->ConsumeEmailToken(sToken, "passkey-reset") != sTarget)
+			{
+				RenderInfo(HTTP, "Link not valid", "This link is invalid, has expired or was already used.",
+				           "/login", "Sign in");
+				return;
+			}
+
+			LoginThrottle.Reset(sTarget);
+			pUsers->SetPasskeyRequired(sTarget, false);
+			Log(HTTP, "account.passkey.required", "reset", sTarget, sTarget);
+			RenderInfo(HTTP, "A passkey is no longer required",
+			           "Sign in with your password. On your account page, remove the passkey that you lost "
+			           "and add a new one.",
+			           "/login", "Sign in");
+		}).Parse(KRESTRoute::WWWFORM);
 
 		// the second login step without the device and without backup codes: a link to
 		// the user's mailbox, confirmed with the password (see /totp-reset), or the
@@ -2894,13 +3217,26 @@ int main(int argc, char** argv)
 		});
 
 		Routes.AddRoute("/account/passkeys/delete").Post(
-			[&Log, &pSession, &pUsers, &Redirect, &RememberPasskey](KRESTServer& HTTP)
+			[&Log, &pSession, &pUsers, &AccountStateFor, &Redirect, &RememberPasskey](KRESTServer& HTTP)
 		{
 			KString sUser = CurrentUser(HTTP, *pSession);
 
 			if (sUser.empty())
 			{
 				Redirect(HTTP, "/login");
+			}
+
+			// the last passkey of an account that requires one stays, or its user could
+			// not sign in anymore
+			if (pUsers->IsPasskeyRequired(sUser) && pUsers->ListPasskeys(sUser).size() <= 1)
+			{
+				KJSON Claims;
+				pUsers->GetClaims(sUser, Claims);
+				RenderAccount(HTTP, sUser, pUsers->IsAdmin(sUser), Claims,
+				              "Your account requires a passkey to sign in. Add another passkey first, or turn "
+				              "the requirement off.", true,
+				              AccountStateFor(HTTP, sUser), KHTTPError::H4xx_BADREQUEST);
+				return;
 			}
 
 			// removing a way in weakens nothing, so this asks for no password
@@ -2915,6 +3251,83 @@ int main(int argc, char** argv)
 				}
 			}
 
+			Redirect(HTTP, "/account");
+		}).Parse(KRESTRoute::WWWFORM);
+
+		// require a passkey: from now on the password signs in only together with one
+		Routes.AddRoute("/account/passkeys/require/on").Post(
+			[&Log, &pSession, &pUsers, &pGrants, &AccountStateFor, &Redirect, &RememberPasskey](KRESTServer& HTTP)
+		{
+			KString sUser = CurrentUser(HTTP, *pSession);
+
+			if (sUser.empty())
+			{
+				Redirect(HTTP, "/login");
+			}
+
+			KJSON Claims;
+			pUsers->GetClaims(sUser, Claims);
+
+			if (!KSSOdUserStore::CanRequirePasskey(pUsers->ListPasskeys(sUser)))
+			{
+				RenderAccount(HTTP, sUser, pUsers->IsAdmin(sUser), Claims,
+				              "To require a passkey, the account needs two passkeys, or one that is synced to "
+				              "your other devices.", true,
+				              AccountStateFor(HTTP, sUser), KHTTPError::H4xx_BADREQUEST);
+				return;
+			}
+
+			pUsers->SetPasskeyRequired(sUser, true);
+
+			// Whoever else got into the account with the password alone loses the session
+			// and the refresh tokens. This browser stays signed in.
+			KString     sCurrentID = KSession::GetSessionID(HTTP.GetCookie(pSession->GetCookieName()));
+			std::size_t iSessions { 0 };
+
+			for (const auto& Rec : pSession->ListSessionsFor(sUser))
+			{
+				if (Rec.sID != sCurrentID && pSession->LogoutByID(Rec.sID))
+				{
+					++iSessions;
+				}
+			}
+
+			pGrants->RevokeSubject(sUser);
+
+			Log(HTTP, "account.passkey.required", "on", sUser, sUser, {{ "sessions", iSessions }});
+
+			// the next sign-in in this browser starts with the passkey
+			RememberPasskey(HTTP, true);
+
+			RenderAccount(HTTP, sUser, pUsers->IsAdmin(sUser), Claims,
+			              "Your account now requires a passkey to sign in. Your other sessions were signed out, "
+			              "and your apps ask for a new sign-in.", false, AccountStateFor(HTTP, sUser));
+		}).Parse(KRESTRoute::WWWFORM);
+
+		Routes.AddRoute("/account/passkeys/require/off").Post(
+			[&Log, &pSession, &pUsers, &AccountStateFor, &Redirect](KRESTServer& HTTP)
+		{
+			KString sUser = CurrentUser(HTTP, *pSession);
+
+			if (sUser.empty())
+			{
+				Redirect(HTTP, "/login");
+			}
+
+			// weakening the account needs the password, not only the session
+			if (!pUsers->VerifyPassword(sUser, HTTP.GetQueryParms()["password"]))
+			{
+				Log(HTTP, "account.reauth", "wrong_password", sUser, sUser, {{ "action", "passkey_not_required" }});
+				KJSON Claims;
+				pUsers->GetClaims(sUser, Claims);
+				RenderAccount(HTTP, sUser, pUsers->IsAdmin(sUser), Claims,
+				              "Please confirm your password to sign in without a passkey again.", true,
+				              AccountStateFor(HTTP, sUser), KHTTPError::H4xx_BADREQUEST);
+				return;
+			}
+
+			pUsers->SetPasskeyRequired(sUser, false);
+			Log(HTTP, "account.passkey.required", "off", sUser, sUser);
 			Redirect(HTTP, "/account");
 		}).Parse(KRESTRoute::WWWFORM);
 
@@ -3240,6 +3653,7 @@ int main(int argc, char** argv)
 			Help.bByMail   = NoMailReason(sTarget).empty();
 			Help.bTotp     = pUsers->HasTotp(sTarget);
 			Help.bEmailOtp = pUsers->HasEmailOtp(sTarget);
+			Help.bPasskey  = pUsers->IsPasskeyRequired(sTarget);
 
 			RenderUserEdit(HTTP, sUser, sTarget,
 			               kjson::GetStringRef(Claims, "name"), kjson::GetStringRef(Claims, "email"), Help,
@@ -3371,6 +3785,57 @@ int main(int argc, char** argv)
 			Log(HTTP, "admin.user.2fa", "removed", sUser, sTarget, {{ "totp", bTotp }, { "email_otp", bEmailOtp }, { "reason", sReason }});
 			RenderUsers(HTTP, sUser, *pUsers, kFormat("Two-step verification of {} is off. The password alone signs "
 			            "in until they set it up again.", sTarget), false);
+		}).Parse(KRESTRoute::WWWFORM);
+
+		// the requirement of a passkey for a user who lost the passkeys: a mailed link
+		// that the user confirms with the password, else the administrator turns it off
+		Routes.AddRoute("/admin/users/passkey").Post(
+			[&Log, &pSession, &pUsers, &NoMailReason, &MailPasskeyReset, &Redirect](KRESTServer& HTTP)
+		{
+			KString sUser;
+
+			if (!GateAdmin(HTTP, *pSession, *pUsers, sUser))
+			{
+				return;
+			}
+
+			KStringView sTarget = HTTP.GetQueryParms()["username"];
+
+			if (sTarget.empty() || !pUsers->Exists(sTarget))
+			{
+				Redirect(HTTP, "/admin/users");
+			}
+
+			if (!pUsers->IsPasskeyRequired(sTarget))
+			{
+				RenderUsers(HTTP, sUser, *pUsers, kFormat("{} does not require a passkey to sign in.", sTarget), false);
+				return;
+			}
+
+			KStringView sReason = NoMailReason(sTarget);
+
+			if (sReason.empty())
+			{
+				KString sErr;
+
+				if (!MailPasskeyReset(sTarget, sErr))
+				{
+					Log(HTTP, "admin.user.passkey", "failed", sUser, sTarget, {{ "error", sErr }});
+					RenderUsers(HTTP, sUser, *pUsers, kFormat("Could not send the link: {}", sErr), true, KHTTPError::H5xx_ERROR);
+					return;
+				}
+
+				Log(HTTP, "admin.user.passkey", "sent", sUser, sTarget);
+				RenderUsers(HTTP, sUser, *pUsers, kFormat("A link that lets {} sign in without a passkey again is on its "
+				            "way to {}.", sTarget, pUsers->GetEmail(sTarget)), false);
+				return;
+			}
+
+			// the administrator is trusted here, and the other administrators hear of it
+			pUsers->SetPasskeyRequired(sTarget, false);
+			Log(HTTP, "admin.user.passkey", "removed", sUser, sTarget, {{ "reason", sReason }});
+			RenderUsers(HTTP, sUser, *pUsers, kFormat("{} does not require a passkey anymore. The password signs in, "
+			            "with the other second factors of the account.", sTarget), false);
 		}).Parse(KRESTRoute::WWWFORM);
 
 		// save name / email edits. An address change depends on the account: for an

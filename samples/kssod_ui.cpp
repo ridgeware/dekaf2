@@ -213,6 +213,10 @@ constexpr KStringView PASSKEY_JS =
 	"n==='InvalidStateError'?'This device has a passkey for this account already.':"
 	"(e&&e.message)||'The passkey request failed.');}"
 	"function kssodPasskeyIDs(l){(l||[]).forEach(function(c){c.id=kssodBytes(c.id);});}"
+	// what the authenticator made of a sign-in request, for the server
+	"function kssodAssertion(c){var r=c.response;return {id:c.id,rawId:kssodB64(c.rawId),type:c.type,"
+	"response:{clientDataJSON:kssodB64(r.clientDataJSON),authenticatorData:kssodB64(r.authenticatorData),"
+	"signature:kssodB64(r.signature),userHandle:r.userHandle?kssodB64(r.userHandle):''}};}"
 	// sign in: no user name, the authenticator offers the passkeys it has for this site.
 	// bSuggest: do not ask now, but offer the passkeys among the suggestions that the
 	// browser shows for the user name field - that request waits until one is chosen,
@@ -222,10 +226,8 @@ constexpr KStringView PASSKEY_JS =
 	"return kssodPost('/login/passkey/options',{}).then(function(o){var p=o.options,ch=p.challenge,q={publicKey:p};"
 	"p.challenge=kssodBytes(ch);kssodPasskeyIDs(p.allowCredentials);"
 	"if(bSuggest){kssodSuggest=new AbortController();q.mediation='conditional';q.signal=kssodSuggest.signal;}"
-	"return navigator.credentials.get(q).then(function(c){var r=c.response;"
-	"return kssodPost('/login/passkey',{challenge:ch,credential:{id:c.id,rawId:kssodB64(c.rawId),type:c.type,"
-	"response:{clientDataJSON:kssodB64(r.clientDataJSON),authenticatorData:kssodB64(r.authenticatorData),"
-	"signature:kssodB64(r.signature),userHandle:r.userHandle?kssodB64(r.userHandle):''}}});});"
+	"return navigator.credentials.get(q).then(function(c){"
+	"return kssodPost('/login/passkey',{challenge:ch,credential:kssodAssertion(c)});});"
 	"}).then(function(j){try{sessionStorage.removeItem('kssod-passkey-skip');}catch(x){}"
 	"window.location.href=j.redirect||'/';});}"
 	// the form for user name and password, where the page had folded it
@@ -248,6 +250,17 @@ constexpr KStringView PASSKEY_JS =
 	"if(s){kssodShowPassword();kssodPasskeySuggest();return;}"
 	"kssodPasskeyGet(false).catch(function(e){try{sessionStorage.setItem('kssod-passkey-skip','1');}catch(x){}"
 	"if(e&&e.name==='Error')kssodPasskeyError(e);kssodShowPassword();kssodPasskeySuggest();});}"
+	// the step after the password, for an account that requires a passkey: the
+	// browser asks for the passkeys of that account only. The page asks at once,
+	// and its button asks again.
+	"function kssodPasskeyStep(){var d=document.getElementById('passkey-step');if(!d)return;"
+	"var t=d.getAttribute('data-pending');kssodPasskeyMsg('');"
+	"kssodPost('/login/2fa/passkey/options',{pending:t}).then(function(o){var p=o.options;"
+	"p.challenge=kssodBytes(p.challenge);kssodPasskeyIDs(p.allowCredentials);"
+	"return navigator.credentials.get({publicKey:p}).then(function(c){"
+	"return kssodPost('/login/2fa/passkey',{pending:t,credential:kssodAssertion(c)});});"
+	"}).then(function(j){try{sessionStorage.removeItem('kssod-passkey-skip');}catch(x){}"
+	"window.location.href=j.redirect||'/';}).catch(kssodPasskeyError);}"
 	// add a passkey to the signed-in account, confirmed with the password
 	"function kssodPasskeyAdd(f){kssodPasskeyMsg('');"
 	"kssodPost('/account/passkeys/options',{password:f.password.value}).then(function(o){var p=o.options,ch=p.challenge;"
@@ -258,8 +271,10 @@ constexpr KStringView PASSKEY_JS =
 	"transports:r.getTransports?r.getTransports():[]}}});});"
 	"}).then(function(){window.location.href='/account';}).catch(kssodPasskeyError);return false;}"
 	// a browser without WebAuthn does not show what it cannot do
-	"document.addEventListener('DOMContentLoaded',function(){if(window.PublicKeyCredential){kssodPasskeyStart();return;}"
-	"['passkey-login','passkey-add'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});"
+	"document.addEventListener('DOMContentLoaded',function(){"
+	"if(window.PublicKeyCredential){kssodPasskeyStart();kssodPasskeyStep();return;}"
+	"if(document.getElementById('passkey-step'))kssodPasskeyMsg('This browser cannot use passkeys.');"
+	"['passkey-login','passkey-add','passkey-step'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});"
 	"kssodShowPassword();});";
 
 // Inline outline icons (Feather-style, stroke=currentColor so they pick up the
@@ -592,6 +607,40 @@ void RenderTwoFactor(KRESTServer& HTTP, KStringView sPending, KStringView sMetho
 }
 
 //-----------------------------------------------------------------------------
+void RenderPasskeyStep(KRESTServer& HTTP, KStringView sPending)
+//-----------------------------------------------------------------------------
+{
+	html::Page Page("Confirm with your passkey", "en");
+	auto Body = BeginPage(Page, /*sUser=*/{}, /*bAdmin=*/false);
+	auto Card = Body.Add<html::ui::Card>("Confirm with your passkey");
+	auto CB   = Card.Body();
+
+	CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+	    "Your account signs in only with a passkey. Your browser asks for it now: for the one on this "
+	    "device, or for the one on your phone, with a QR code that you scan.");
+
+	// the message of the page script (see PASSKEY_JS), which asks for the passkey
+	// at once. The button asks again.
+	Page.Head().Add<html::Script>(PASSKEY_JS);
+	CB.Add<html::Paragraph>(html::Classes{"err"}).SetID("passkey-msg");
+
+	auto Passkey = CB.Add<html::Div>(html::Classes{"passkey"});
+	Passkey.SetID("passkey-step");
+	Passkey.SetAttribute("data-pending", sPending);
+	Passkey.Add<html::Button>("Use your passkey", html::Button::BUTTON).SetAttribute("onclick", "kssodPasskeyStep()");
+
+	// without a passkey at hand: a link by mail, or the administrator
+	auto Lost = CB.Add<html::Form>("/login/2fa/passkey/lost");
+	Lost.SetMethod(html::Form::POST);
+	Lost.Add<html::Input>("pending", sPending, html::Input::HIDDEN);
+	Lost.Add<html::Button>("I do not have my passkey", html::Button::SUBMIT, html::Classes{"secondary"});
+
+	CB.Add<html::Paragraph>(html::Classes{"help"}).Add<html::Link>("/login", "Back to sign in");
+
+	SendPage(HTTP, Page);
+}
+
+//-----------------------------------------------------------------------------
 void RenderAccount(KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSON& Claims,
                    KStringView sMsg, bool bError, const AccountState& St, uint16_t iStatus)
 //-----------------------------------------------------------------------------
@@ -676,9 +725,11 @@ void RenderAccount(KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSO
 
 	// --- passkeys: sign in with the fingerprint, face or PIN of a device ---
 	CB.Add<html::Heading>(3, "Passkeys");
-	CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
-	    "A passkey signs you in with the fingerprint, face or PIN of your device: no password, "
-	    "and no code. Your password stays as the way back in.");
+	CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(St.bNeedsPasskey
+	    ? "A passkey signs you in with the fingerprint, face or PIN of your device: no password, "
+	      "and no code."
+	    : "A passkey signs you in with the fingerprint, face or PIN of your device: no password, "
+	      "and no code. Your password stays as the way back in.");
 
 	if (!St.Passkeys.empty())
 	{
@@ -722,6 +773,39 @@ void RenderAccount(KRESTServer& HTTP, KStringView sUser, bool bAdmin, const KJSO
 		LabeledInput(F, "Current password", "password", html::Input::PASSWORD);
 		F.Add<html::Button>("Add a passkey", html::Button::SUBMIT, html::Classes{"secondary"});
 		CB.Add<html::Paragraph>(html::Classes{"err"}).SetID("passkey-msg");
+	}
+
+	// the password alone may stop to sign in: the login then asks for a passkey as
+	// its second step
+	if (St.bNeedsPasskey)
+	{
+		CB.Add<html::Paragraph>().Add<html::Span>(html::Classes{"badge on"}).AddText("Passkey required");
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "Your password signs in only together with one of your passkeys. On a device without "
+		    "your passkey, the browser shows a QR code for the one on your phone.");
+
+		// weakening the account asks for the password
+		auto F = CB.Add<html::Form>("/account/passkeys/require/off");
+		F.SetMethod(html::Form::POST);
+		LabeledInput(F, "Current password", "password", html::Input::PASSWORD);
+		F.Add<html::Button>("Sign in without a passkey again", html::Button::SUBMIT, html::Classes{"danger"});
+	}
+	else if (KSSOdUserStore::CanRequirePasskey(St.Passkeys))
+	{
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "You can require a passkey: your password then signs in only together with one of your "
+		    "passkeys, and a password that somebody else learned does not open your account. Your "
+		    "other sessions are signed out.");
+
+		auto F = CB.Add<html::Form>("/account/passkeys/require/on");
+		F.SetMethod(html::Form::POST);
+		F.Add<html::Button>("Require a passkey to sign in", html::Button::SUBMIT, html::Classes{"secondary"});
+	}
+	else if (!St.Passkeys.empty())
+	{
+		CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(
+		    "With a second passkey, or with one that is synced to your other devices, you can require "
+		    "a passkey for every sign-in.");
 	}
 
 	// --- second factor: authenticator app (TOTP) ---
@@ -1091,6 +1175,31 @@ void RenderTotpReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsernam
 	Form.Add<html::Input>("token", sToken, html::Input::HIDDEN);
 	LabeledInput(Form, "Your password", "password", html::Input::PASSWORD).SetAutofocus(true);
 	Form.Add<html::Button>("Remove two-step verification", html::Button::SUBMIT, html::Classes{"danger"});
+	SendPage(HTTP, Page, iStatus);
+}
+
+//-----------------------------------------------------------------------------
+void RenderPasskeyReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsername,
+                        KStringView sError, uint16_t iStatus)
+//-----------------------------------------------------------------------------
+{
+	html::Page Page("Sign in without a passkey", "en");
+	auto Body = BeginPage(Page, /*sUser=*/{}, /*bAdmin=*/false);
+	auto Card = Body.Add<html::ui::Card>("Sign in without a passkey");
+	auto CB   = Card.Body();
+
+	CB.Add<html::Paragraph>().AddText(kFormat(
+	    "The account {} signs in only with a passkey. This turns that off: afterwards the password "
+	    "signs in, with the other second steps of the account. The passkeys stay.", sUsername));
+	Msg(CB, sError, true);
+
+	// a form and not the link itself: mail scanners open links, they do not submit forms
+	auto Form = CB.Add<html::Form>("/passkey-reset");
+	Form.SetMethod(html::Form::POST);
+	Form.Add<html::Input>("token", sToken, html::Input::HIDDEN);
+	LabeledInput(Form, "Your password", "password", html::Input::PASSWORD).SetAutofocus(true);
+	Form.Add<html::Button>("Sign in without a passkey", html::Button::SUBMIT, html::Classes{"danger"});
+
 	SendPage(HTTP, Page, iStatus);
 }
 
@@ -1658,6 +1767,22 @@ void RenderUserEdit(KRESTServer& HTTP, KStringView sAdmin, KStringView sTargetUs
 			      "reset by link it is refused, so that the mailbox alone cannot remove both factors."
 			    : "A reset link sets only the password, two-step verification stays on. Remove it "
 			      "only when the user lost the device and the backup codes.");
+		}
+
+		if (Help.bPasskey)
+		{
+			auto Passkey = CB.Add<html::Form>("/admin/users/passkey");
+			Passkey.SetMethod(html::Form::POST);
+			Passkey.Add<html::Input>("username", sTargetUser, html::Input::HIDDEN);
+			Passkey.Add<html::Button>(Help.bByMail ? "Send a link to sign in without a passkey"
+			                                       : "Turn off the requirement of a passkey",
+			                          html::Button::SUBMIT, html::Classes{"secondary"});
+			CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(Help.bByMail
+			    ? "The account requires a passkey to sign in. The user confirms the link with the "
+			      "password. Within 7 days after a password reset by link it is refused, so that the "
+			      "mailbox alone cannot open the account."
+			    : "The account requires a passkey to sign in, and a reset link sets only the password. "
+			      "Turn the requirement off only when the user lost every passkey.");
 		}
 	}
 

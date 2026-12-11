@@ -212,6 +212,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"  scheduled_email_utc integer not null default 0,"   // ... that takes effect then (0 = none scheduled)
 		"  scheduled_email_by  text    not null default '',"  // ... by this administrator
 		"  user_handle         text    not null default '',"   // names the user for passkey authenticators, base64url
+		"  passkey_required    integer not null default 0,"    // the password signs in only together with a passkey
 		"  created_utc         integer not null default 0"
 		")",
 
@@ -243,7 +244,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"create table if not exists kssod_email_tokens ("
 		"  token_hash  text    not null,"
 		"  username    text    not null,"
-		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'email-cancel'
+		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'passkey-reset' | 'email-cancel'
 		"  data        text    not null default '',"   // purpose payload (e.g. the prior email for a 'revert' token)
 		"  expires_utc integer not null default 0,"
 		"  primary key (token_hash)"
@@ -360,6 +361,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"alter table kssod_users add column scheduled_email_utc integer not null default 0",
 		"alter table kssod_users add column scheduled_email_by text not null default ''",
 		"alter table kssod_users add column user_handle text not null default ''",
+		"alter table kssod_users add column passkey_required integer not null default 0",
 	};
 
 	for (const auto sSQL : s_sDDL)
@@ -1211,6 +1213,54 @@ bool KSSOdUserStore::DeletePasskey(KStringView sUsername, KStringView sCredentia
 } // DeletePasskey
 
 //-----------------------------------------------------------------------------
+bool KSSOdUserStore::IsPasskeyRequired(KStringView sUsername)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READONLY);
+
+	if (!db.IsOpen())
+	{
+		return false;
+	}
+
+	return db.SingleIntQuery("select passkey_required from kssod_users where username=?1", sUsername) != 0;
+
+} // IsPasskeyRequired
+
+//-----------------------------------------------------------------------------
+bool KSSOdUserStore::SetPasskeyRequired(KStringView sUsername, bool bRequired)
+//-----------------------------------------------------------------------------
+{
+	std::lock_guard<std::mutex> Lock(m_Mutex);
+
+	KSQLite db(m_sDatabase, KSQLite::Mode::READWRITECREATE);
+
+	if (!db.IsOpen())
+	{
+		return false;
+	}
+
+	return static_cast<bool>(db.ExecSQL("update kssod_users set passkey_required=?1 where username=?2",
+	                                    static_cast<int64_t>(bRequired ? 1 : 0), sUsername));
+
+} // SetPasskeyRequired
+
+//-----------------------------------------------------------------------------
+bool KSSOdUserStore::CanRequirePasskey(const std::vector<Passkey>& Passkeys)
+//-----------------------------------------------------------------------------
+{
+	if (Passkeys.size() >= 2)
+	{
+		return true;
+	}
+
+	return !Passkeys.empty() && Passkeys.front().Credential.bBackedUp;
+
+} // CanRequirePasskey
+
+//-----------------------------------------------------------------------------
 bool KSSOdUserStore::SetBackupCodes(KStringView sUsername, const std::vector<KString>& Hashes)
 //-----------------------------------------------------------------------------
 {
@@ -1531,12 +1581,13 @@ KString KSSOdUserStore::CreateEmailToken(KStringView sUsername, KStringView sPur
 	// a revert link (the security net) gets the longest window.
 	// we do not use the std::chrono namespace here because pre-C++17 did not
 	// know std::chrono::days() - but dekaf2::chrono does.
-	KDuration iTTL = !TTL.IsZero()              ? TTL
-	               : (sPurpose == "recovery")   ? chrono::hours(1)
-	               : (sPurpose == "totp-reset") ? chrono::hours(1)
-	               : (sPurpose == "revert")     ? chrono::days(7)
-	               : (sPurpose == "setup")      ? chrono::days(7)
-	               :                              chrono::days(1);
+	KDuration iTTL = !TTL.IsZero()                 ? TTL
+	               : (sPurpose == "recovery")      ? chrono::hours(1)
+	               : (sPurpose == "totp-reset")    ? chrono::hours(1)
+	               : (sPurpose == "passkey-reset") ? chrono::hours(1)
+	               : (sPurpose == "revert")        ? chrono::days(7)
+	               : (sPurpose == "setup")         ? chrono::days(7)
+	               :                                 chrono::days(1);
 
 	// the plaintext goes only into the emailed link; we keep just its hash
 	KString sToken = KSHA256(kGetRandom(32)).HexDigest();

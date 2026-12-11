@@ -65,10 +65,12 @@ constexpr KSSOdWatchdog::Rule s_Rules[] =
 	{ "auth.recovery",  "throttled",      KSSOdWatchdog::Kind::Alert,  "password recovery throttled"                         , true  },
 	{ "account.2fa.totp", "wrong_password", KSSOdWatchdog::Kind::Alert, "wrong password on a mailed link that removes the authenticator app", false },
 	{ "account.passkey.required", "wrong_password", KSSOdWatchdog::Kind::Alert, "wrong password on a mailed link that turns off the requirement of a passkey", false },
+	{ "account.passkey.setup", "wrong_password", KSSOdWatchdog::Kind::Alert, "wrong password on a link that creates a passkey", false },
 	// --- oversight: an administrator used the trust placed in them -------------
 	{ "admin.user.reset_link", "shown",   KSSOdWatchdog::Kind::Oversight, "an administrator created a password reset link for an account", false },
 	{ "admin.user.2fa",        "removed", KSSOdWatchdog::Kind::Oversight, "an administrator removed the two-step verification of an account", false },
 	{ "admin.user.passkey",    "removed", KSSOdWatchdog::Kind::Oversight, "an administrator turned off the requirement of a passkey of an account", false },
+	{ "admin.user.passkey",    "new_shown", KSSOdWatchdog::Kind::Oversight, "an administrator created a link for a new passkey of an account", false },
 	{ "admin.user.email",      "scheduled", KSSOdWatchdog::Kind::Oversight, "an administrator scheduled a change of a confirmed email address", false },
 	{ "account.email.scheduled_cancelled", "", KSSOdWatchdog::Kind::Oversight, "an address change by an administrator was cancelled", false },
 	// --- digest: the configuration moved ---------------------------------------

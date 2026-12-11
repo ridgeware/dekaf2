@@ -326,7 +326,7 @@ public:
 	bool        SetEmailVerified(KStringView sUsername, bool bVerified);
 	bool        HasEmailOtp     (KStringView sUsername);                ///< email used as the second factor?
 	bool        SetEmailOtp     (KStringView sUsername, bool bEnabled);
-	/// mint a single-use email token (verify/recovery/revert/setup/totp-reset/passkey-reset/passkey-setup), store its hash with a
+	/// mint a single-use email token (verify/recovery/revert/setup/totp-reset/passkey-reset/passkey-setup/passkey-admin), store its hash with a
 	/// purpose-dependent expiry plus an optional payload, and return the plaintext
 	/// for the emailed link. The payload carries purpose data (e.g. the prior email
 	/// address for a 'revert' token, so a completed change can be undone).

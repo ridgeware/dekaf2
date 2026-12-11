@@ -163,9 +163,10 @@ void RenderTotpReset (KRESTServer& HTTP, KStringView sToken, KStringView sUserna
 void RenderPasskeyReset(KRESTServer& HTTP, KStringView sToken, KStringView sUsername,
                         KStringView sError, uint16_t iStatus = 200);
 
-/// the page behind a mailed link for the first passkey of an account: the user
-/// confirms with the password, and the page asks the browser to create the passkey
-void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername);
+/// the page behind a link for a new passkey: the user confirms with the password,
+/// and the page asks the browser to create the passkey
+/// @param bFirst the account has no passkey yet
+void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername, bool bFirst);
 
 // --- admin pages ---
 /// a link that kssod cannot mail, shown to the administrator this once to pass on:
@@ -186,6 +187,7 @@ struct SignInHelp
 	bool bTotp     { false }; ///< an authenticator app is the second factor
 	bool bEmailOtp { false }; ///< email codes are the second factor
 	bool bPasskey  { false }; ///< the password signs in only together with a passkey
+	bool bPasskeys { false }; ///< the account has passkeys
 };
 void RenderUserEdit  (KRESTServer& HTTP, KStringView sAdmin, KStringView sTargetUser,
                       KStringView sName, KStringView sEmail, const SignInHelp& Help,

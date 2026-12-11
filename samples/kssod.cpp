@@ -119,6 +119,11 @@
 // address, and only an account that has neither creates the passkey with the
 // password alone. The same holds on the account page, where an account that has
 // a passkey adds another one only when it signed in with a passkey.
+// A user without the passkey at hand gets a link by mail, to confirm with the
+// password. Where an application or the pages of kssod ask for the passkey, the
+// link creates a new one. Where only the account requires it, the link turns the
+// requirement off. An account that kssod cannot mail gets the link for a new
+// passkey from an administrator.
 //
 // Without --demo, an empty database gets an administrator 'admin' without a
 // password, and every start prints a setup link for it until it has one. New
@@ -2452,27 +2457,31 @@ int main(int argc, char** argv)
 			throw KHTTPError(KHTTPError::H302_MOVED_TEMPORARILY, "");
 		}).Parse(KRESTRoute::WWWFORM);
 
-		// ---- the page behind the mailed link for the first passkey of an account. The
-		// mailbox proves one factor, the password the other. The link is used up when
-		// the passkey is stored, the user signs in with it afterwards.
-		auto PasskeySetupUser = [&pUsers](KStringView sToken) -> KString
+		// ---- the page behind the link for a new passkey: the first one of an account,
+		// or one for a user who lost the passkey. The link proves one factor, the
+		// password the other. It came by mail, or an administrator passed it on
+		// (bFromAdmin). The link is used up when the passkey is stored, the user signs
+		// in with it afterwards.
+		auto PasskeySetupUser = [&pUsers](KStringView sToken, bool& bFromAdmin) -> KString
 		{
 			KString sTarget = pUsers->LookupEmailToken(sToken, "passkey-setup");
 
-			// the link is for an account without a passkey
-			if (!sTarget.empty() && !pUsers->ListPasskeys(sTarget).empty())
+			bFromAdmin = sTarget.empty();
+
+			if (bFromAdmin)
 			{
-				sTarget.clear();
+				sTarget = pUsers->LookupEmailToken(sToken, "passkey-admin");
 			}
 
 			return sTarget;
 		};
 
 		Routes.AddRoute("/passkey-setup").Get(
-			[&PasskeySetupUser](KRESTServer& HTTP)
+			[&pUsers, &PasskeySetupUser](KRESTServer& HTTP)
 		{
+			bool        bFromAdmin;
 			KStringView sToken  = HTTP.GetQueryParms()["token"];
-			KString     sTarget = PasskeySetupUser(sToken);
+			KString     sTarget = PasskeySetupUser(sToken, bFromAdmin);
 
 			if (sTarget.empty())
 			{
@@ -2481,13 +2490,14 @@ int main(int argc, char** argv)
 				return;
 			}
 
-			RenderPasskeySetup(HTTP, sToken, sTarget);
+			RenderPasskeySetup(HTTP, sToken, sTarget, /*bFirst=*/pUsers->ListPasskeys(sTarget).empty());
 		});
 
 		Routes.AddRoute("/passkey-setup/options").Post(
 			[&Log, &pUsers, &PendingPasskeys, &LoginThrottle, &PasskeySetupUser, &NewPasskeyOptions, PasskeyResetHold](KRESTServer& HTTP)
 		{
-			KString sTarget = PasskeySetupUser(HTTP.json.rx("token").String());
+			bool    bFromAdmin;
+			KString sTarget = PasskeySetupUser(HTTP.json.rx("token").String(), bFromAdmin);
 			KString sIP     = HTTP.GetRemoteIP();
 
 			if (sTarget.empty())
@@ -2505,7 +2515,7 @@ int main(int argc, char** argv)
 			// password itself came from the mailbox a short while ago
 			auto tAllowed = pUsers->PasswordResetTime(sTarget) + PasskeyResetHold;
 
-			if (KUnixTime::now() < tAllowed)
+			if (!bFromAdmin && KUnixTime::now() < tAllowed)
 			{
 				Log(HTTP, "account.passkey.setup", "held", "", sTarget);
 				throw KHTTPError { KHTTPError::H4xx_FORBIDDEN,
@@ -2536,9 +2546,10 @@ int main(int argc, char** argv)
 		Routes.AddRoute("/passkey-setup/add").Post(
 			[&pUsers, &PendingPasskeys, &PasskeySetupUser, &AddNewPasskey, &RememberPasskey](KRESTServer& HTTP)
 		{
+			bool        bFromAdmin;
 			const auto& sToken     = HTTP.json.rx("token").String();
 			const auto& sChallenge = HTTP.json.rx("challenge").String();
-			KString     sTarget    = PasskeySetupUser(sToken);
+			KString     sTarget    = PasskeySetupUser(sToken, bFromAdmin);
 
 			// only the challenge that this user got with the link and the password
 			if (sTarget.empty() || !PendingPasskeys.Take(sChallenge, sTarget))
@@ -2548,6 +2559,7 @@ int main(int argc, char** argv)
 
 			AddNewPasskey(HTTP, sTarget, sChallenge);
 			pUsers->DropEmailTokens(sTarget, "passkey-setup");
+			pUsers->DropEmailTokens(sTarget, "passkey-admin");
 
 			// the sign-in in this browser starts with the passkey
 			RememberPasskey(HTTP, true);
@@ -2745,9 +2757,12 @@ int main(int argc, char** argv)
 		});
 
 		// the passkey step without a passkey at hand: a link to the user's mailbox,
-		// confirmed with the password (see /passkey-reset), or the administrator has to help
+		// confirmed with the password, or the administrator has to help. Where an
+		// application or the pages of kssod ask for the passkey, the link creates a new
+		// one (see /passkey-setup). Where only the account requires it, the link turns
+		// the requirement off (see /passkey-reset).
 		Routes.AddRoute("/login/2fa/passkey/lost").Post(
-			[&Log, &Server, &pUsers, &Pending2FA, &NoMailReason, &MailPasskeyReset, PasskeyResetHold, &ShowLogin](KRESTServer& HTTP)
+			[&Log, &Server, &pUsers, &Pending2FA, &NoMailReason, &MailPasskeyReset, &MailPasskeySetup, PasskeyResetHold, &ShowLogin](KRESTServer& HTTP)
 		{
 			auto P = Pending2FA.Peek(HTTP.GetQueryParms()["pending"]);
 
@@ -2757,24 +2772,19 @@ int main(int argc, char** argv)
 				return;
 			}
 
-			// the link turns off the requirement of the account, not the level of an
-			// application or of the pages of kssod
-			if (pUsers->GetSignInLevel(Server.PendingClientID(HTTP)) != KSSOdSignIn::Relaxed)
-			{
-				Log(HTTP, "account.passkey.required", "lost_level", "", P.sUsername);
-				RenderInfo(HTTP, "Ask your administrator",
-				           "Where you sign in asks for your passkey, and that cannot be turned off for your "
-				           "account. Please ask your administrator for help.",
-				           "/login", "Back to sign in");
-				return;
-			}
+			// the requirement of the account can be turned off, the level of an
+			// application or of the pages of kssod cannot
+			bool bNewPasskey = pUsers->GetSignInLevel(Server.PendingClientID(HTTP)) != KSSOdSignIn::Relaxed;
 
 			if (!NoMailReason(P.sUsername).empty())
 			{
 				Log(HTTP, "account.passkey.required", "lost_no_mail", "", P.sUsername);
 				RenderInfo(HTTP, "Ask your administrator",
-				           kFormat("{} cannot mail you, so your administrator has to turn off the requirement of a passkey "
-				                   "for you. Afterwards you sign in with your password and can add a new passkey.", ServiceName()),
+				           bNewPasskey
+				           ? kFormat("{} cannot mail you, so your administrator has to give you a link for a new passkey.",
+				                     ServiceName())
+				           : kFormat("{} cannot mail you, so your administrator has to turn off the requirement of a passkey "
+				                     "for you. Afterwards you sign in with your password and can add a new passkey.", ServiceName()),
 				           "/login", "Back to sign in");
 				return;
 			}
@@ -2786,13 +2796,30 @@ int main(int argc, char** argv)
 				Log(HTTP, "account.passkey.required", "held", "", P.sUsername);
 				RenderInfo(HTTP, "Not yet possible",
 				           kFormat("Your password was reset by email recently. So that the mailbox alone cannot open "
-				                   "the account, the requirement of a passkey can be turned off by email only from {} on.",
+				                   "the account, {} by email only from {} on.",
+				                   bNewPasskey ? "a new passkey can be created" : "the requirement of a passkey can be turned off",
 				                   kFormTimestamp(KUTCTime(tAllowed), "{:%Y-%m-%d %H:%M} UTC")),
 				           "/login", "Back to sign in");
 				return;
 			}
 
 			KString sErr;
+
+			if (bNewPasskey)
+			{
+				if (!MailPasskeySetup(P.sUsername, sErr))
+				{
+					RenderInfo(HTTP, "Could not send the link", sErr, "/login", "Back to sign in", KHTTPError::H5xx_ERROR);
+					return;
+				}
+
+				Log(HTTP, "account.passkey.setup", "sent", "", P.sUsername, {{ "lost", true }});
+				RenderInfo(HTTP, "Check your email",
+				           "We sent a link to the email address of your account. With it and your password you "
+				           "create a new passkey, on the device that shall hold it. It is valid for one hour.",
+				           "/login", "Back to sign in");
+				return;
+			}
 
 			if (!MailPasskeyReset(P.sUsername, sErr))
 			{
@@ -4300,6 +4327,7 @@ int main(int argc, char** argv)
 			Help.bTotp     = pUsers->HasTotp(sTarget);
 			Help.bEmailOtp = pUsers->HasEmailOtp(sTarget);
 			Help.bPasskey  = pUsers->IsPasskeyRequired(sTarget);
+			Help.bPasskeys = !pUsers->ListPasskeys(sTarget).empty();
 
 			RenderUserEdit(HTTP, sUser, sTarget,
 			               kjson::GetStringRef(Claims, "name"), kjson::GetStringRef(Claims, "email"), Help,
@@ -4482,6 +4510,63 @@ int main(int argc, char** argv)
 			Log(HTTP, "admin.user.passkey", "removed", sUser, sTarget, {{ "reason", sReason }});
 			RenderUsers(HTTP, sUser, *pUsers, kFormat("{} does not require a passkey anymore. The password signs in, "
 			            "with the other second factors of the account.", sTarget), false);
+		}).Parse(KRESTRoute::WWWFORM);
+
+		// a new passkey for a user who lost the passkey: a link that the user confirms
+		// with the password. It goes by mail, else the administrator passes it on.
+		Routes.AddRoute("/admin/users/passkey/new").Post(
+			[&Log, &pSession, &pUsers, &sIssuer, &NoMailReason, &MailPasskeySetup, &Redirect](KRESTServer& HTTP)
+		{
+			KString sUser;
+
+			if (!GateAdmin(HTTP, *pSession, *pUsers, sUser))
+			{
+				return;
+			}
+
+			KStringView sTarget = HTTP.GetQueryParms()["username"];
+
+			if (sTarget.empty() || !pUsers->Exists(sTarget))
+			{
+				Redirect(HTTP, "/admin/users");
+			}
+
+			KStringView sReason = NoMailReason(sTarget);
+
+			if (sReason.empty())
+			{
+				KString sErr;
+
+				if (!MailPasskeySetup(sTarget, sErr))
+				{
+					Log(HTTP, "admin.user.passkey", "failed", sUser, sTarget, {{ "error", sErr }});
+					RenderUsers(HTTP, sUser, *pUsers, kFormat("Could not send the link: {}", sErr), true, KHTTPError::H5xx_ERROR);
+					return;
+				}
+
+				Log(HTTP, "admin.user.passkey", "new_sent", sUser, sTarget);
+				RenderUsers(HTTP, sUser, *pUsers, kFormat("A link that lets {} create a new passkey is on its way to {}.",
+				            sTarget, pUsers->GetEmail(sTarget)), false);
+				return;
+			}
+
+			// the administrator is trusted here, and the other administrators hear of it
+			KString sToken = pUsers->CreateEmailToken(sTarget, "passkey-admin", {}, chrono::hours(24));
+
+			if (sToken.empty())
+			{
+				RenderUsers(HTTP, sUser, *pUsers, "Could not create a link for a new passkey.", true, KHTTPError::H5xx_ERROR);
+				return;
+			}
+
+			Log(HTTP, "admin.user.passkey", "new_shown", sUser, sTarget, {{ "reason", sReason }});
+			RenderOneTimeLink(HTTP, sUser, kFormat("Link for a new passkey of {}", sTarget),
+			    kFormat("kssod cannot mail {}, because {}. Give them this link in a way only they can read. "
+			            "With it and their password they create a new passkey. The passkeys of the account stay.",
+			            sTarget, sReason),
+			    kFormat("{}/passkey-setup?token={}", sIssuer, sToken),
+			    "This page shows the link only this once, and the link is valid for 24 hours. "
+			    "The other administrators get a mail about it.");
 		}).Parse(KRESTRoute::WWWFORM);
 
 		// save name / email edits. An address change depends on the account: for an

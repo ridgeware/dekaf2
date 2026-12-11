@@ -1321,7 +1321,7 @@ void RenderPasskeyNew(KRESTServer& HTTP, KStringView sPending, KStringView sClie
 }
 
 //-----------------------------------------------------------------------------
-void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername)
+void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUsername, bool bFirst)
 //-----------------------------------------------------------------------------
 {
 	html::Page Page("Create a passkey", "en");
@@ -1329,9 +1329,12 @@ void RenderPasskeySetup(KRESTServer& HTTP, KStringView sToken, KStringView sUser
 	auto Card = Body.Add<html::ui::Card>("Create a passkey");
 	auto CB   = Card.Body();
 
-	CB.Add<html::Paragraph>().AddText(kFormat(
-	    "This creates the first passkey of the account {}, on this device or on your phone. "
-	    "Afterwards you sign in with it.", sUsername));
+	CB.Add<html::Paragraph>().AddText(bFirst
+	    ? kFormat("This creates the first passkey of the account {}, on this device or on your phone. "
+	              "Afterwards you sign in with it.", sUsername)
+	    : kFormat("This creates a new passkey for the account {}, on this device or on your phone. "
+	              "Afterwards you sign in with it, and can remove the passkey that you lost on your "
+	              "account page.", sUsername));
 
 	// the page script runs the ceremony (see PASSKEY_JS), the form never posts by itself
 	Page.Head().Add<html::Script>(PASSKEY_JS);
@@ -1941,6 +1944,22 @@ void RenderUserEdit(KRESTServer& HTTP, KStringView sAdmin, KStringView sTargetUs
 			      "reset by link it is refused, so that the mailbox alone cannot remove both factors."
 			    : "A reset link sets only the password, two-step verification stays on. Remove it "
 			      "only when the user lost the device and the backup codes.");
+		}
+
+		if (Help.bPasskeys)
+		{
+			auto Passkey = CB.Add<html::Form>("/admin/users/passkey/new");
+			Passkey.SetMethod(html::Form::POST);
+			Passkey.Add<html::Input>("username", sTargetUser, html::Input::HIDDEN);
+			Passkey.Add<html::Button>(Help.bByMail ? "Send a link for a new passkey"
+			                                       : "Create a link for a new passkey",
+			                          html::Button::SUBMIT, html::Classes{"secondary"});
+			CB.Add<html::Paragraph>(html::Classes{"help"}).AddText(Help.bByMail
+			    ? "For a user who lost the passkey. The user confirms the link with the password. "
+			      "Within 7 days after a password reset by link it is refused, so that the mailbox "
+			      "alone cannot open the account."
+			    : "For a user who lost the passkey. You pass the link on, and the user confirms it "
+			      "with the password.");
 		}
 
 		if (Help.bPasskey)

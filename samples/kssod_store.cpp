@@ -363,7 +363,7 @@ bool KSSOdInitDatabase(KString sDatabase, KString& sError)
 		"create table if not exists kssod_email_tokens ("
 		"  token_hash  text    not null,"
 		"  username    text    not null,"
-		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'passkey-reset' | 'passkey-setup' | 'email-cancel'
+		"  purpose     text    not null,"   // 'verify' | 'recovery' | 'revert' | 'setup' | 'totp-reset' | 'passkey-reset' | 'passkey-setup' | 'passkey-admin' | 'email-cancel'
 		"  data        text    not null default '',"   // purpose payload (e.g. the prior email for a 'revert' token)
 		"  expires_utc integer not null default 0,"
 		"  primary key (token_hash)"

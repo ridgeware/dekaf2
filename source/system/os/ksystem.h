@@ -490,11 +490,21 @@ DEKAF2_NODISCARD DEKAF2_PUBLIC
 const KString& kGetOwnPathname();
 
 /// @return the full path name of a config directory for this application, located at
-/// ~/.config/{{program name}}/
-/// @param bCreate default true - if true, the directory will be created if not existing.
+/// ~/.config/{{program name}}/ - inside a container, or without a home directory, at
+/// /home/{{program name}}/
+/// @param bCreateDirectory default true - if true, the directory will be created if not existing.
 /// When creating the directory, the access will be restricted to the current user (mode 0700)
 DEKAF2_NODISCARD DEKAF2_PUBLIC
 const KString& kGetConfigPath(bool bCreateDirectory = true);
+
+/// @return the full path name of a config directory with the given name, located as
+/// kGetConfigPath() locates the one of the program: ~/.config/{{name}}/ or /home/{{name}}/
+/// @param sName the name of the directory, for an application whose name differs from the
+/// program name. An empty name selects the program name.
+/// @param bCreateDirectory default true - if true, the directory will be created if not existing.
+/// When creating the directory, the access will be restricted to the current user (mode 0700)
+DEKAF2_NODISCARD DEKAF2_PUBLIC
+KString kGetConfigPathFor(KStringView sName, bool bCreateDirectory = true);
 
 #ifndef DEKAF2_IS_WINDOWS
 // pretty useless on non-Windows, but declare for compatibility

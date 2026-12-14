@@ -86,6 +86,20 @@ TEST_CASE("KSystem")
 		CHECK ( sHome != "" );
 	}
 
+	SECTION("ConfigPath")
+	{
+		auto sProgram = kGetConfigPath(false);
+		CHECK ( sProgram.empty() == false );
+		CHECK ( kGetConfigPathFor("", false) == sProgram );
+
+		// another name: same place, other directory
+		auto sName  = kFormat("ksystem-utest-{}", kGetPid());
+		auto sOther = kGetConfigPathFor(sName, false);
+		CHECK ( kBasename(sOther) == sName );
+		CHECK ( kDirname(sOther)  == kDirname(sProgram) );
+		CHECK ( kDirExists(sOther) == false );
+	}
+
 	SECTION("WhoAmI")
 	{
 		auto sWho = kGetWhoAmI();

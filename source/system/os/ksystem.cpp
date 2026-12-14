@@ -1752,27 +1752,48 @@ bool kIsInsideContainer()
 } // kIsInsideContainer
 
 //-----------------------------------------------------------------------------
+KString kGetConfigPathFor(KStringView sName, bool bCreateDirectory)
+//-----------------------------------------------------------------------------
+{
+	if (sName.empty())
+	{
+		sName = kBasename(kGetOwnPathname());
+	}
+
+	KString sPathname;
+	auto    sHome = kGetHome();
+
+#if DEKAF2_IS_UNIX
+	if (kIsInsideContainer() || sHome.empty() || sHome == "/")
+	{
+		kDebug(2, "container environment detected (HOME is '{}'), using /home/{}", sHome, sName);
+		// /home/{{name}}
+		sPathname = kFormat("{}home{}{}", kDirSep, kDirSep, sName);
+	}
+	else
+#endif
+	{
+		// ${HOME}/.config/{{name}}
+		sPathname = kFormat("{}{}.config{}{}", sHome, kDirSep, kDirSep, sName);
+	}
+
+	if (bCreateDirectory)
+	{
+		if (!kDirExists(sPathname))
+		{
+			kCreateDir(sPathname, DEKAF2_MODE_CREATE_CONFIG_DIR, true);
+		}
+	}
+
+	return sPathname;
+
+} // kGetConfigPathFor
+
+//-----------------------------------------------------------------------------
 const KString& kGetConfigPath(bool bCreateDirectory)
 //-----------------------------------------------------------------------------
 {
-	static KString sPathname = []() -> KString
-	{
-		auto sHome = kGetHome();
-
-#if DEKAF2_IS_UNIX
-		if (kIsInsideContainer() || sHome.empty() || sHome == "/")
-		{
-			kDebug(2, "container environment detected (HOME is '{}'), using /home/{}", sHome, kBasename(kGetOwnPathname()));
-			// set the path to /home/{{program name }}
-			return kFormat("{}home{}{}", kDirSep, kDirSep, kBasename(kGetOwnPathname()));
-		}
-		else
-#endif
-		{
-			// ${HOME}/.config/{{program name}}
-			return kFormat("{}{}.config{}{}", sHome, kDirSep, kDirSep, kBasename(kGetOwnPathname()));
-		}
-	}();
+	static KString sPathname = kGetConfigPathFor(kBasename(kGetOwnPathname()), false);
 
 	if (bCreateDirectory)
 	{

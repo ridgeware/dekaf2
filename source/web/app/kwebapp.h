@@ -261,7 +261,7 @@ public:
 		KREST::Options Loopback;
 		/// the server for browsers on the network, started with bNetwork. It always
 		/// speaks TLS: with sCert and sKey, else with an ephemeral certificate that
-		/// KREST persists under ~/.config/\<program\>/tls/. Port 0 lets the OS pick
+		/// KREST persists under tls/ in kGetConfigPath(). Port 0 lets the OS pick
 		KREST::Options Network;
 		/// start the network server?
 		bool           bNetwork { false };
@@ -287,9 +287,9 @@ public:
 		bool           bDebug  { false };
 		/// end Run() when the window closes? false keeps a network server running until Quit()
 		bool           bQuitOnWindowClose { true };
-		/// the application's name for ~/.config/\<name\>/, where kwa_settings.json (the language
-		/// and the window geometry of the last run) and the instance lock live - empty means
-		/// the config directory of the program
+		/// the application's name, also the name of its config directory (kGetConfigPathFor()),
+		/// where kwa_settings.json (the language and the window geometry of the last run) and
+		/// the instance lock live - empty means the program name
 		KString        sAppName;
 		/// one window per user - a second start brings the first to the front and ends
 		bool           bSingleInstance    { true };
@@ -572,7 +572,7 @@ private:
 	void    Activated    ();
 	void    NotificationClicked(KStringView sTag);
 
-	/// ~/.config/<app>/, or the config directory of the program without an app name
+	/// kGetConfigPathFor() the app name, created if missing
 	static KString ConfigDir   (const Options& Options);
 	static bool    IsIdentifier(KStringView sName);
 	static bool    IsWebURL    (KStringView sURL);

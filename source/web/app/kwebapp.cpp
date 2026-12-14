@@ -227,9 +227,6 @@ KWebApp::KWebApp(Options Options, KRESTRoutes& Routes)
 	m_Routes.AddRoute(sEnterPath  ).Get ([this](KRESTServer& HTTP) { EnterPage  (HTTP); });
 	m_Routes.AddRoute(sLivePath   ).Get ([this](KRESTServer& HTTP) { Live       (HTTP); }).Parse(KRESTRoute::NOREAD).Options(KRESTRoute::Options::WEBSOCKET);
 
-	// the config directory keeps the settings and the instance lock
-	kCreateDir(m_sConfigDir);
-
 	// KWebApp kept its settings in these two files until 2026-09, they are not
 	// read any more. Remove these two lines in 12/2026.
 	kRemoveFile(kFormat("{}/settings.json", m_sConfigDir));
@@ -430,7 +427,7 @@ bool KWebApp::StartNetwork()
 
 	if (Network.sCert.empty() && Network.sKey.empty())
 	{
-		// KREST creates the certificate and keeps it under ~/.config/<program>/tls/
+		// KREST creates the certificate and keeps it under tls/ in kGetConfigPath()
 		Network.bCreateEphemeralCert = true;
 		kDebug(1, "the network server uses a self-signed certificate - browsers will warn, use a real one for production");
 	}
@@ -2070,7 +2067,7 @@ void KWebApp::SetLanguage(KRESTServer& HTTP)
 KString KWebApp::ConfigDir(const Options& Options)
 //-----------------------------------------------------------------------------
 {
-	return Options.sAppName.empty() ? KString(kGetConfigPath()) : kFormat("{}/.config/{}", kGetHome(), Options.sAppName);
+	return kGetConfigPathFor(Options.sAppName);
 
 } // ConfigDir
 

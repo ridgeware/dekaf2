@@ -91,7 +91,7 @@ SIGINT and SIGTERM end `Run()` if the program was started with `KInit(true)`.
 | Combined | yes    | yes, token      | yes, TLS, login | `bNetwork = true`, plus `bQuitOnWindowClose = false` or `bHideOnClose = true` to keep the servers running after the window closes |
 
 The network server always uses TLS: `Network.sCert` and `Network.sKey`, or an
-ephemeral certificate that `KREST` stores under `~/.config/<program>/tls/`
+ephemeral certificate that `KREST` stores under `tls/` in `kGetConfigPath()`
 (browsers warn about it; use a real certificate in production). It serves a
 login page at `/login`, verifies credentials with `Options.Authenticate`, stores
 the session in the cookie `__Host-session` (`Secure; HttpOnly; SameSite=Strict`)
@@ -118,7 +118,7 @@ Routes.AddRoute({ KHTTPMethod::GET, false, "", [](KRESTServer& HTTP)
 
 KWebApp::Options Options;
 Options.sTitle   = "Hello";
-Options.sAppName = "hello";              // ~/.config/hello/ holds kwa_settings.json (language, window geometry) and the instance lock
+Options.sAppName = "hello";              // the config directory "hello" holds kwa_settings.json (language, window geometry) and the instance lock
 Options.jMenus   = kjson::Parse(R"([ { "title": "File", "items": [ { "title": "Save", "key": "s", "action": "save" } ] } ])");
 
 KWebApp App(std::move(Options), Routes); // KREST::Options is move-only

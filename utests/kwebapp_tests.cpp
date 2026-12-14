@@ -313,8 +313,15 @@ TEST_CASE("KWebApp")
 			~HomeGuard() { kSetEnv(sName, sOld); }
 		} Guard(sHomeVar, Home.Name());
 
-		auto sDir      = kFormat("{}/.config/kwebapp-settings-test", Home.Name());
+		// inside a container the directory is /home/<app>, not below the temporary home
+		auto sDir      = kGetConfigPathFor("kwebapp-settings-test", false);
 		auto sSettings = kFormat("{}/kwa_settings.json", sDir);
+		struct DirGuard
+		{
+			KString sDir;
+			bool    bRemove;
+			~DirGuard() { if (bRemove) kRemoveDir(sDir); }
+		} Remove { sDir, !sDir.starts_with(Home.Name()) };
 		REQUIRE ( kCreateDir(sDir) );
 		REQUIRE ( kWriteFile(sSettings, R"({ "language": "ko", "window": { "width": 800, "height": 600 } })") );
 

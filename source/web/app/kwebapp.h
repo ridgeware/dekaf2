@@ -46,9 +46,6 @@
 /// desktop application shell on the system webview (webview/webview)
 
 #include <dekaf2/core/init/kdefinitions.h>
-
-#if DEKAF2_HAS_WEBVIEW
-
 #include <dekaf2/containers/associative/kassociative.h>
 #include <dekaf2/core/errors/kerror.h>
 #include <dekaf2/core/strings/kstring.h>
@@ -74,7 +71,8 @@ DEKAF2_NAMESPACE_BEGIN
 
 namespace html { class Page; }
 
-/// returns the version of the embedded webview/webview library, e.g. "0.12.0"
+/// returns the version of the embedded webview/webview library, e.g. "0.12.0" -
+/// empty in a build without the system webview
 DEKAF2_PUBLIC
 KStringViewZ kGetWebViewVersion();
 
@@ -109,6 +107,12 @@ KStringViewZ kGetWebViewVersion();
 /// Run() serves the network until Quit() or a shutdown signal; with a window,
 /// bQuitOnWindowClose decides whether closing it ends Run() or leaves the
 /// network server running.
+///
+/// @par Without the system webview
+/// Built without the webview (DEKAF2_HAS_WEBVIEW is 0), KWebApp has no window
+/// and runs in network mode only: set Options.bWindow to false. With bWindow
+/// true the constructor sets an error and Run() returns 1. The desktop calls
+/// do nothing and return false or an empty result. See HasWindow().
 ///
 /// @par Live data
 /// Every page can hold one live connection to the application, a websocket at
@@ -281,7 +285,8 @@ public:
 		/// initial window size in points
 		uint32_t       iWidth  { 1024 };
 		uint32_t       iHeight {  768 };
-		/// open a window? false serves the network alone until Quit()
+		/// open a window? false serves the network alone until Quit() - the only
+		/// choice in a build without the webview, see HasWindow()
 		bool           bWindow { true };
 		/// enable the web inspector in the window
 		bool           bDebug  { false };
@@ -437,6 +442,16 @@ public:
 	/// true when the request came in through the window's loopback server - a
 	/// handler that does something only the desktop may do checks this
 	bool IsFromWindow(const KRESTServer& HTTP) const;
+
+	/// false in a build without the webview: no window, network mode only
+	static constexpr bool HasWindow() noexcept
+	{
+#if DEKAF2_HAS_WEBVIEW
+		return true;
+#else
+		return false;
+#endif
+	}
 
 	/// another instance of this application runs already - it has been brought to the front
 	bool IsOtherInstanceRunning() const { return m_bOtherInstance; }
@@ -623,5 +638,3 @@ private:
 }; // KWebApp
 
 DEKAF2_NAMESPACE_END
-
-#endif // DEKAF2_HAS_WEBVIEW

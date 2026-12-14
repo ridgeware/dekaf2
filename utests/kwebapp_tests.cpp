@@ -1,9 +1,6 @@
 #include "catch.hpp"
 
 #include <dekaf2/core/init/kdefinitions.h>
-
-#if DEKAF2_HAS_WEBVIEW
-
 #include <dekaf2/web/app/kwebapp.h>
 #include <dekaf2/web/objects/kwebobjects.h>
 #include <dekaf2/util/misc/kversion.h>
@@ -114,11 +111,32 @@ TEST_CASE("KWebApp")
 {
 	SECTION("webview version")
 	{
+#if DEKAF2_HAS_WEBVIEW
 		// the vendored amalgamation in from/webview reports a semantic version
 		KVersion Version;
 		CHECK ( Version.Parse(kGetWebViewVersion()) == true );
 		CHECK ( Version.size()                      == 3    );
+		CHECK ( KWebApp::HasWindow()                == true );
+#else
+		// a build without the system webview: no window, and no version of it
+		CHECK ( kGetWebViewVersion().empty()        == true  );
+		CHECK ( KWebApp::HasWindow()                == false );
+#endif
 	}
+
+#if !DEKAF2_HAS_WEBVIEW
+	SECTION("no window in a build without the system webview")
+	{
+		KRESTRoutes      None;
+		KWebApp::Options WithWindow;
+		// bWindow is true by default
+		KWebApp NoWindow(std::move(WithWindow), None);
+		CHECK ( NoWindow.HasError()               == true );
+		CHECK ( NoWindow.IsOtherInstanceRunning() == false );
+		CHECK ( NoWindow.GetPort()                == 0    );
+		CHECK ( NoWindow.Run()                    == 1    );
+	}
+#endif
 
 	KRESTRoutes Routes;
 
@@ -930,5 +948,3 @@ TEST_CASE("KWebApp live")
 		CHECK ( App.GetClientCount() == 0 );
 	}
 }
-
-#endif // DEKAF2_HAS_WEBVIEW

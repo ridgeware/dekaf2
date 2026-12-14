@@ -49,12 +49,10 @@
 /// plain C++ - the macOS one calls Objective-C through the runtime functions,
 /// so no Objective-C source file is needed. The functions that touch the window
 /// or the menu must be called on the UI thread; KWebApp takes care of that, the
-/// implementations do not have to check it.
+/// implementations do not have to check it. A build without the webview uses
+/// kwebapp_none.cpp instead, where every function is a no-op.
 
 #include <dekaf2/core/init/kdefinitions.h>
-
-#if DEKAF2_HAS_WEBVIEW
-
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/data/json/kjson.h>
@@ -191,5 +189,3 @@ void ClearWebCache(std::function<void()> Done);
 } // namespace kwebapp
 
 DEKAF2_NAMESPACE_END
-
-#endif // DEKAF2_HAS_WEBVIEW

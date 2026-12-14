@@ -131,8 +131,9 @@ return App.Run();
 
 The CMake option `DEKAF2_WITH_WEBVIEW` (default ON) controls the build. If the
 platform libraries are not found, the option is set to OFF with a status
-message, `KWebApp` is not built, and `DEKAF2_HAS_WEBVIEW` is 0 in
-`kconfiguration.h`. Application code can use the same macro.
+message, `KWebApp` is built without a window (see below), and
+`DEKAF2_HAS_WEBVIEW` is 0 in `kconfiguration.h`. Application code can use the
+same macro.
 
 | Platform                           | Build requirements                                                                                                                                                                                                                                                                                                    |
 |------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -144,6 +145,21 @@ message, `KWebApp` is not built, and `DEKAF2_HAS_WEBVIEW` is 0 in
 | Windows                            | WebView2 SDK headers: `vcpkg install webview2`, or unpack the NuGet package `Microsoft.Web.WebView2` (`https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/<version>`, a zip) and set `WEBVIEW2_SDK_DIR`. Run time: the WebView2 runtime (included in Windows 11 and Edge, otherwise the Evergreen installer) |
 
 `scripts/buildsetup` installs the Linux packages as optional dependencies.
+
+### Without the system webview
+
+On a machine without the webview (a server, a container) `KWebApp` is built
+without a window and runs in network mode only:
+
+```cpp
+Options.bWindow  = false;
+Options.bNetwork = true;
+```
+
+With `bWindow = true` the constructor sets an error, and `Run()` returns 1.
+The desktop calls (`Notify()`, `OpenExternal()`, the file dialogs, badge, tray)
+do nothing and return `false` or an empty result. `KWebApp::HasWindow()` is
+`false` in such a build.
 
 ## API overview
 

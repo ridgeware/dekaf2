@@ -178,7 +178,7 @@ OPTION(DEKAF2_INSTALL_FLAT_HEADERS "install flat backward-compatible header stub
 OPTION(DEKAF2_ALL_LIBS "bind to all found libs (switch off and select single libs for better binary portability)" ON)
 OPTION(DEKAF2_WITH_SIMDUTF "build with simd utf implementations" ON)
 OPTION(DEKAF2_WITH_USER_AGENT_PARSER "build with user agent parser" ON)
-OPTION(DEKAF2_WITH_WEBVIEW "build KWebApp on the system webview (webview/webview) - switched off when WebKit, WebKitGTK or the WebView2 SDK are not found" ON)
+OPTION(DEKAF2_WITH_WEBVIEW "build KWebApp with a window on the system webview (webview/webview) - switched off when WebKit, WebKitGTK or the WebView2 SDK are not found, KWebApp then serves browsers only" ON)
 
 # ARM only:
 # Needle-length cutoff for dekaf2::memmem(): needles of this length or shorter
@@ -942,7 +942,8 @@ endif()
 # amalgamation in from/webview - the header is private to kwebapp.cpp, only the
 # platform libraries it needs get linked. With DEKAF2_WITH_WEBVIEW off nothing is
 # looked for; on, the platform side is looked for, and when it is missing the
-# switch goes off.
+# switch goes off. Without the webview KWebApp is built without a window: it
+# serves browsers only (its network mode), as on a server without a desktop.
 #
 # What the platforms need (scripts/buildsetup installs the Linux packages):
 #   macOS    the system frameworks, nothing to install
@@ -1032,7 +1033,7 @@ if (DEKAF2_WITH_WEBVIEW)
 		set(DEKAF2_HAS_WEBVIEW 1)
 	else()
 		set(DEKAF2_WITH_WEBVIEW OFF)
-		message(STATUS "no system webview: ${WEBVIEW_MISSING} - KWebApp is not built")
+		message(STATUS "no system webview: ${WEBVIEW_MISSING} - KWebApp is built without a window")
 	endif()
 endif()
 
@@ -2345,6 +2346,7 @@ set (SOURCES
 	source/web/app/kwebapp.cpp
 	source/web/app/bits/kwebapp_linux.cpp
 	source/web/app/bits/kwebapp_macos.cpp
+	source/web/app/bits/kwebapp_none.cpp
 	source/web/app/bits/kwebapp_windows.cpp
 	source/web/objects/kwebobjects.cpp
 	source/web/url/kmime.cpp

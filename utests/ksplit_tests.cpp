@@ -1257,6 +1257,82 @@ TEST_CASE("kSplit default trim")
 		}
 	}
 
+	SECTION("white space runs around key and value")
+	{
+		for (std::size_t iRun = 0; iRun <= 20; ++iRun)
+		{
+			INFO ( iRun );
+
+			KString sRun;
+
+			for (std::size_t i = 0; i < iRun; ++i)
+			{
+				sRun += sWhite[(i + iRun) % sWhite.size()];
+			}
+
+			auto sInput = kFormat("{}the key{}={}the value{}", sRun, sRun, sRun, sRun);
+
+			auto Pair = kSplitToPair(sInput);
+			CHECK ( Pair.first  == "the key"   );
+			CHECK ( Pair.second == "the value" );
+
+			Pair = kSplitToPair(sInput, "=", Spaces);
+			CHECK ( Pair.first  == "the key"   );
+			CHECK ( Pair.second == "the value" );
+
+			// no value
+			sInput = kFormat("{}the key{}={}", sRun, sRun, sRun);
+			Pair   = kSplitToPair(sInput);
+			CHECK ( Pair.first  == "the key" );
+			CHECK ( Pair.second == ""        );
+
+			// no delimiter
+			sInput = kFormat("{}the key{}", sRun, sRun);
+			Pair   = kSplitToPair(sInput);
+			CHECK ( Pair.first  == "the key" );
+			CHECK ( Pair.second == ""        );
+
+			// white space only
+			Pair = kSplitToPair(sRun);
+			CHECK ( Pair.first  == "" );
+			CHECK ( Pair.second == "" );
+
+			// into a map
+			std::map<KStringView, KStringView> Map;
+			sInput = kFormat("{}k1{}={}v1{},{}k2{}={}v2{}", sRun, sRun, sRun, sRun, sRun, sRun, sRun, sRun);
+			CHECK ( kSplit(Map, sInput) == 2 );
+			CHECK ( Map["k1"] == "v1" );
+			CHECK ( Map["k2"] == "v2" );
+		}
+	}
+
+	SECTION("white space inside of quotes stays")
+	{
+		for (std::size_t iRun = 0; iRun <= 20; ++iRun)
+		{
+			INFO ( iRun );
+
+			KString sRun;
+
+			for (std::size_t i = 0; i < iRun; ++i)
+			{
+				sRun += sWhite[(i + iRun) % sWhite.size()];
+			}
+
+			auto sInput  = kFormat("{}\"{}quoted{}\"{},{}plain{}", sRun, sRun, sRun, sRun, sRun, sRun);
+			auto sQuoted = kFormat("{}quoted{}", sRun, sRun);
+
+			std::vector<KStringView> v;
+			CHECK ( kSplit(v, sInput, ",", detail::kASCIISpacesSet, '\0', false, true) == 2 );
+			CHECK ( v[0] == sQuoted );
+			CHECK ( v[1] == "plain" );
+
+			std::vector<KStringView> vSet;
+			CHECK ( kSplit(vSet, sInput, ",", Spaces, '\0', false, true) == 2 );
+			CHECK ( v == vSet );
+		}
+	}
+
 	SECTION("bytes above 127 are not white space")
 	{
 		// U+00A0 and U+3000 in UTF-8 stay at the edges of the elements

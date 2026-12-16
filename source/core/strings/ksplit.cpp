@@ -51,6 +51,21 @@ DEKAF2_ALWAYS_INLINE
 bool StripPrefix(KStringView& svBuffer, const KFindSetOfChars& Trim)
 //-----------------------------------------------------------------------------
 {
+	if (&Trim == &detail::kASCIISpacesSet)
+	{
+		// the default set of white space is trimmed without a set search
+		auto iSpaces = detail::kLeadingSpaces(svBuffer);
+
+		if (iSpaces == svBuffer.size())
+		{
+			return false;
+		}
+
+		svBuffer.remove_prefix(iSpaces);
+
+		return true;
+	}
+
 	// Strip prefix space characters.
 	auto iFound = Trim.find_first_not_in(svBuffer);
 
@@ -73,6 +88,23 @@ DEKAF2_ALWAYS_INLINE
 void StripSuffix(KStringView& svElement, const KFindSetOfChars& Trim)
 //-----------------------------------------------------------------------------
 {
+	if (&Trim == &detail::kASCIISpacesSet)
+	{
+		// the default set of white space is trimmed without a set search
+		auto iSpaces = detail::kTrailingSpaces(svElement);
+
+		if (iSpaces != svElement.size())
+		{
+			svElement.remove_suffix(iSpaces);
+		}
+		else
+		{
+			svElement.clear();
+		}
+
+		return;
+	}
+
 	//  Strip suffix space characters.
 	auto iFound = Trim.find_last_not_in(svElement);
 

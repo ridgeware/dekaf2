@@ -491,6 +491,8 @@ std::size_t kSplit (
 {
 	std::size_t iStartSize = cContainer.size();
 	bool bAddLastEmptyElement { false };
+	// the default set of white space is trimmed without a set search
+	bool bTrimSpaces = (&Trim == &detail::kASCIISpacesSet);
 
 	// when space is a delimiter, consecutive spaces collapse into a single
 	// separator - apply this also to leading spaces (Python split() / Go
@@ -518,7 +520,20 @@ std::size_t kSplit (
 
 	while (DEKAF2_LIKELY(!svBuffer.empty()))
 	{
-		if (DEKAF2_LIKELY(!Trim.empty()))
+		if (DEKAF2_LIKELY(bTrimSpaces))
+		{
+			auto iSpaces = detail::kLeadingSpaces(svBuffer);
+
+			if (DEKAF2_UNLIKELY(iSpaces == svBuffer.size()))
+			{
+				// input was all trimmable chars
+				cContainer.push_back(KStringView());
+				break;
+			}
+
+			svBuffer.remove_prefix(iSpaces);
+		}
+		else if (!Trim.empty())
 		{
 			// Strip prefix trim characters.
 			auto iFound = Trim.find_first_not_in(svBuffer);
@@ -610,7 +625,20 @@ std::size_t kSplit (
 			svBuffer.clear();
 		}
 
-		if (DEKAF2_LIKELY(!Trim.empty() && !bHaveQuotes))
+		if (DEKAF2_LIKELY(bTrimSpaces && !bHaveQuotes))
+		{
+			auto iSpaces = detail::kTrailingSpaces(sElement);
+
+			if (iSpaces != sElement.size())
+			{
+				sElement.remove_suffix(iSpaces);
+			}
+			else
+			{
+				sElement.clear();
+			}
+		}
+		else if (!Trim.empty() && !bHaveQuotes)
 		{
 			//  Strip suffix space characters.
 			auto iFound = Trim.find_last_not_in(sElement);

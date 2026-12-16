@@ -321,16 +321,15 @@ std::size_t kSplit (
 	while (DEKAF2_LIKELY(!svBuffer.empty()))
 	{
 		{
-			auto iFound = Trim.find_first_not_in(svBuffer);
-			if (DEKAF2_UNLIKELY(iFound == KStringView::npos))
+			auto iSpaces = detail::kLeadingSpaces(svBuffer);
+
+			if (DEKAF2_UNLIKELY(iSpaces == svBuffer.size()))
 			{
 				cContainer.push_back(KStringView{});
 				break;
 			}
-			if (iFound > 0)
-			{
-				svBuffer.remove_prefix(iFound);
-			}
+
+			svBuffer.remove_prefix(iSpaces);
 		}
 
 		KStringView sElement;
@@ -363,10 +362,11 @@ std::size_t kSplit (
 		}
 
 		{
-			auto iFound = Trim.find_last_not_in(sElement);
-			if (iFound != KStringView::npos)
+			auto iSpaces = detail::kTrailingSpaces(sElement);
+
+			if (iSpaces != sElement.size())
 			{
-				sElement.remove_suffix(sElement.size() - 1 - iFound);
+				sElement.remove_suffix(iSpaces);
 			}
 			else
 			{

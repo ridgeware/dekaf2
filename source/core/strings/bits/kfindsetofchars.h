@@ -46,9 +46,11 @@
 
 #include <dekaf2/core/init/kdefinitions.h>
 #include <dekaf2/core/types/kbit.h>
+#include <dekaf2/core/types/kctype.h>
 #include <dekaf2/core/strings/kstringview.h>
 #include <dekaf2/core/strings/bits/simd/kmemsearch_neon.h>
 #include <cinttypes>
+#include <algorithm>
 
 #if !DEKAF2_FIND_FIRST_OF_USE_SSE
 // Use bit shifted search tables (compressed into 4 x 64bits)
@@ -691,6 +693,69 @@ namespace detail {
 DEKAF2_INLINE_VARIABLE constexpr KFindSetOfChars kASCIISpacesSet(kASCIISpaces);
 DEKAF2_INLINE_VARIABLE constexpr KFindSetOfChars kCommaSet(",");
 DEKAF2_INLINE_VARIABLE constexpr KFindSetOfChars kLineBreaksSet("\r\n");
+
+// White space at the edge of a string is mostly short. A loop counts up to
+// this many characters faster than the search of the white space set, which
+// takes over for a longer run.
+static constexpr KStringView::size_type kMaxLoopedSpaces = 8;
+
+//-----------------------------------------------------------------------------
+/// returns the count of white space characters at the start of sString
+DEKAF2_NODISCARD inline
+KStringView::size_type kLeadingSpaces(KStringView sString)
+//-----------------------------------------------------------------------------
+{
+	auto iLoop = std::min(sString.size(), kMaxLoopedSpaces);
+	auto it    = sString.begin();
+	auto ie    = it + iLoop;
+
+	for (; it != ie; ++it)
+	{
+		if (!KASCII::kIsSpace(*it))
+		{
+			return static_cast<KStringView::size_type>(it - sString.begin());
+		}
+	}
+
+	if (iLoop == sString.size())
+	{
+		return iLoop;
+	}
+
+	auto iFound = kASCIISpacesSet.find_first_not_in(sString, iLoop);
+
+	return (iFound == KStringView::npos) ? sString.size() : iFound;
+
+} // kLeadingSpaces
+
+//-----------------------------------------------------------------------------
+/// returns the count of white space characters at the end of sString
+DEKAF2_NODISCARD inline
+KStringView::size_type kTrailingSpaces(KStringView sString)
+//-----------------------------------------------------------------------------
+{
+	auto iLoop = std::min(sString.size(), kMaxLoopedSpaces);
+	auto it    = sString.end();
+	auto ie    = it - iLoop;
+
+	for (; it != ie; --it)
+	{
+		if (!KASCII::kIsSpace(*(it - 1)))
+		{
+			return static_cast<KStringView::size_type>(sString.end() - it);
+		}
+	}
+
+	if (iLoop == sString.size())
+	{
+		return iLoop;
+	}
+
+	auto iFound = kASCIISpacesSet.find_last_not_in(sString, sString.size() - iLoop - 1);
+
+	return (iFound == KStringView::npos) ? sString.size() : sString.size() - iFound - 1;
+
+} // kTrailingSpaces
 
 } // end of namespace detail
 

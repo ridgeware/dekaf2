@@ -1158,3 +1158,126 @@ TEST_CASE("kSplit for sets")
 		}
 	}
 }
+
+TEST_CASE("kSplit default trim")
+{
+	// the characters of the default trim set in a set of its own
+	KFindSetOfChars Spaces(detail::kASCIISpaces);
+	KStringView     sWhite(detail::kASCIISpaces);
+
+	SECTION("white space runs around the elements")
+	{
+		for (std::size_t iRun = 0; iRun <= 20; ++iRun)
+		{
+			INFO ( iRun );
+
+			KString sRun;
+
+			for (std::size_t i = 0; i < iRun; ++i)
+			{
+				sRun += sWhite[(i + iRun) % sWhite.size()];
+			}
+
+			auto sInput = kFormat("{}one{},{}t w o{},{},three{}", sRun, sRun, sRun, sRun, sRun, sRun);
+
+			std::vector<KStringView> vExpected { "one", "t w o", "", "three" };
+			std::vector<KStringView> v;
+
+			// one delimiter in a string literal
+			CHECK ( kSplit(v, sInput, ",") == 4 );
+			CHECK ( v == vExpected );
+
+			// two delimiters in a string literal
+			v.clear();
+			CHECK ( kSplit(v, sInput, ",;") == 4 );
+			CHECK ( v == vExpected );
+
+			// the delimiter in a string view
+			KStringView sDelim(",");
+			v.clear();
+			CHECK ( kSplit(v, sInput, sDelim) == 4 );
+			CHECK ( v == vExpected );
+
+			// all defaults
+			v.clear();
+			CHECK ( kSplit(v, sInput) == 4 );
+			CHECK ( v == vExpected );
+
+			// the same characters in a set of the caller
+			v.clear();
+			CHECK ( kSplit(v, sInput, ",", Spaces) == 4 );
+			CHECK ( v == vExpected );
+
+			// as a member function
+			CHECK ( sInput.Split(",") == vExpected );
+		}
+	}
+
+	SECTION("elements of white space only")
+	{
+		for (std::size_t iRun = 0; iRun <= 20; ++iRun)
+		{
+			INFO ( iRun );
+
+			KString sRun;
+
+			for (std::size_t i = 0; i < iRun; ++i)
+			{
+				sRun += sWhite[(i + iRun) % sWhite.size()];
+			}
+
+			// an input of white space only has one empty element
+			std::vector<KStringView> v;
+			std::vector<KStringView> vSet;
+			kSplit(vSet, sRun, ",", Spaces);
+			CHECK ( vSet.size() == (iRun ? 1 : 0) );
+
+			kSplit(v, sRun, ",");
+			CHECK ( v == vSet );
+
+			v.clear();
+			kSplit(v, sRun, ",;");
+			CHECK ( v == vSet );
+
+			// white space after the last delimiter
+			auto sInput = kFormat("a,{},b,{}", sRun, sRun);
+			std::vector<KStringView> vExpected { "a", "", "b", "" };
+
+			v.clear();
+			kSplit(v, sInput, ",");
+			CHECK ( v == vExpected );
+
+			v.clear();
+			kSplit(v, sInput, ",;");
+			CHECK ( v == vExpected );
+
+			v.clear();
+			kSplit(v, sInput, ",", Spaces);
+			CHECK ( v == vExpected );
+		}
+	}
+
+	SECTION("bytes above 127 are not white space")
+	{
+		// U+00A0 and U+3000 in UTF-8 stay at the edges of the elements
+		KStringView sInput(" \xc2\xa0" "Gr\xc3\xb6\xc3\x9f" "e\xc2\xa0 ,\t\xe3\x80\x80" "ma\xc3\x9f\xe3\x80\x80\r\n");
+
+		std::vector<KStringView> vExpected
+		{
+			"\xc2\xa0" "Gr\xc3\xb6\xc3\x9f" "e\xc2\xa0",
+			"\xe3\x80\x80" "ma\xc3\x9f\xe3\x80\x80"
+		};
+
+		std::vector<KStringView> v;
+		kSplit(v, sInput, ",");
+		CHECK ( v == vExpected );
+
+		v.clear();
+		kSplit(v, sInput, ",;");
+		CHECK ( v == vExpected );
+
+		auto Pair = kSplitToPair(" \xc3\xa4 = \xc2\xa0 ");
+		CHECK ( Pair.first  == "\xc3\xa4" );
+		CHECK ( Pair.second == "\xc2\xa0" );
+	}
+}

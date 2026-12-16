@@ -3298,6 +3298,97 @@ TEST_CASE("KStringUtils") {
 		CHECK ( kIntToString(255u, 16, false, true) == "FF" );
 	}
 
+	SECTION("integers of all digit counts to string")
+	{
+		// the values around each power of ten
+		uint64_t iPower { 1 };
+
+		for (int iDigits = 1; iDigits <= 20; ++iDigits)
+		{
+			for (uint64_t iValue : { iPower - 1, iPower, iPower + 1, iPower + iPower / 3, iPower * 9 + iPower / 7 })
+			{
+				INFO ( iValue );
+
+				CHECK ( kUnsignedToString(iValue)              == std::to_string(iValue) );
+				CHECK ( kUnsignedToString<std::string>(iValue) == std::to_string(iValue) );
+				CHECK ( KString::to_string(iValue)             == std::to_string(iValue) );
+
+				auto iSigned = static_cast<int64_t>(iValue);
+
+				CHECK ( kSignedToString(iSigned)               == std::to_string(iSigned) );
+				CHECK ( kSignedToString(-iSigned)              == std::to_string(-iSigned) );
+				CHECK ( KString::to_string(-iSigned)           == std::to_string(-iSigned) );
+			}
+
+			if (iDigits < 20)
+			{
+				iPower *= 10;
+			}
+		}
+
+		CHECK ( kUnsignedToString(std::numeric_limits<uint64_t>::max()) == "18446744073709551615"  );
+		CHECK ( kSignedToString(std::numeric_limits<int64_t>::max())    == "9223372036854775807"   );
+		CHECK ( kSignedToString(std::numeric_limits<int64_t>::min())    == "-9223372036854775808"  );
+		CHECK ( KString::to_string(std::numeric_limits<int64_t>::min()) == "-9223372036854775808"  );
+		CHECK ( KString::to_string(static_cast<int8_t>(-128))           == "-128"                  );
+		CHECK ( KString::to_string(static_cast<uint8_t>(255))           == "255"                   );
+
+		// a string of wide characters
+		CHECK ( kSignedToString<std::wstring>(-1234567)                 == L"-1234567"             );
+		CHECK ( kUnsignedToString<std::wstring>(255, 16, true, true)    == L"FF"                   );
+	}
+
+	SECTION("integers to string in all bases")
+	{
+		std::array<uint64_t, 9> Values
+		{{
+			0, 1, 35, 36, 255, 65536, 123456789, 7021572290552076995u, std::numeric_limits<uint64_t>::max()
+		}};
+
+		for (uint16_t iBase = 2; iBase <= 36; ++iBase)
+		{
+			for (auto iValue : Values)
+			{
+				INFO ( iBase );
+				INFO ( iValue );
+
+				auto sLower = kUnsignedToString<std::string>(iValue, iBase);
+				auto sUpper = kUnsignedToString<std::string>(iValue, iBase, false, true);
+
+				// read back by the standard library
+				CHECK ( std::stoull(sLower, nullptr, iBase) == iValue );
+				CHECK ( std::stoull(sUpper, nullptr, iBase) == iValue );
+				CHECK ( kToLowerASCII(sUpper)               == sLower );
+				CHECK ( kToUpperASCII(sLower)               == sUpper );
+				CHECK ( (sLower.size() == 1 || sLower.front() != '0') );
+
+				// padded to an even count of digits
+				auto sPadded = kUnsignedToString<std::string>(iValue, iBase, true);
+
+				CHECK ( sPadded.size() % 2 == 0 );
+				CHECK ( sPadded.size() - sLower.size() <= 1 );
+				CHECK ( std::stoull(sPadded, nullptr, iBase) == iValue );
+			}
+		}
+
+		// the longest results
+		CHECK ( kUnsignedToString(std::numeric_limits<uint64_t>::max(), 2)
+		        == "1111111111111111111111111111111111111111111111111111111111111111" );
+		CHECK ( kSignedToString(std::numeric_limits<int64_t>::min(), 2)
+		        == "-1000000000000000000000000000000000000000000000000000000000000000" );
+		CHECK ( kSignedToString(-15, 16, true)        == "-0f"    );
+		CHECK ( kSignedToString(-255, 16, true, true) == "-FF"    );
+		CHECK ( kUnsignedToString(5, 10, true)        == "05"     );
+		CHECK ( kUnsignedToString(0, 16, true)        == "00"     );
+		CHECK ( KString::to_hexstring(0xabc)          == "0ABC"   );
+		CHECK ( KString::to_hexstring(0xabc, false, false) == "abc" );
+
+		// no result for a base out of range
+		CHECK ( kUnsignedToString(42, 0)  == "" );
+		CHECK ( kUnsignedToString(42, 1)  == "" );
+		CHECK ( kUnsignedToString(42, 37) == "" );
+	}
+
 	SECTION("kEscapeChars")
 	{
 		CHECK ( kEscapeChars("hello", "'\"", '\\') == "hello" );

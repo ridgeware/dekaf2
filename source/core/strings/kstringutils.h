@@ -47,6 +47,7 @@
 #include <dekaf2/core/init/kdefinitions.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/strings/kstringview.h>
+#include <dekaf2/core/types/kbit.h>
 #include <dekaf2/core/types/kctype.h>
 #include <dekaf2/core/strings/kutf.h>
 #include <dekaf2/core/types/ktemplate.h>
@@ -1662,34 +1663,82 @@ String kUnsignedToString(uint64_t i, uint16_t iBase = 10, bool bZeroPad = false,
 {
 	constexpr KStringView s_sLookupLower { "0123456789abcdefghijklmnopqrstuvwxyz" };
 	constexpr KStringView s_sLookupUpper { "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" };
+	// the numbers from 00 to 99
+	constexpr KStringView s_sPairs
+	{
+		"00010203040506070809" "10111213141516171819" "20212223242526272829" "30313233343536373839"
+		"40414243444546474849" "50515253545556575859" "60616263646566676869" "70717273747576777879"
+		"80818283848586878889" "90919293949596979899"
+	};
 
-	String sResult;
+	if (iBase < 2 || iBase > 36)
+	{
+		return String{};
+	}
 
-	if (iBase >= 2 && iBase <= 36)
+	// The digits are written from the end of the buffer towards its start.
+	// The longest result has the 64 digits of base 2 and a sign.
+	std::array<typename String::value_type, 65> Buffer;
+	auto it = Buffer.end();
+
+	if (iBase == 10)
+	{
+		// two digits per division
+		while (i >= 100)
+		{
+			auto iPair = (i % 100) * 2;
+			i /= 100;
+			*--it = s_sPairs[iPair + 1];
+			*--it = s_sPairs[iPair];
+		}
+
+		if (i >= 10)
+		{
+			*--it = s_sPairs[i * 2 + 1];
+			*--it = s_sPairs[i * 2];
+		}
+		else
+		{
+			*--it = static_cast<typename String::value_type>('0' + i);
+		}
+	}
+	else
 	{
 		auto sLookup = (bUppercase) ? s_sLookupUpper : s_sLookupLower;
 
-		do
+		if ((iBase & (iBase - 1)) == 0)
 		{
-			sResult += sLookup[i % iBase];
-		}
-		while (i /= iBase);
+			// a power of two: shift and mask instead of a division
+			auto iShift = kBitCountRightZero(iBase);
+			auto iMask  = iBase - 1u;
 
-		if (bZeroPad && (sResult.size() & 1) == 1)
+			do
+			{
+				*--it = sLookup[i & iMask];
+			}
+			while (i >>= iShift);
+		}
+		else
 		{
-			sResult += '0';
+			do
+			{
+				*--it = sLookup[i % iBase];
+			}
+			while (i /= iBase);
 		}
-
-		if (bIsNeg)
-		{
-			sResult += '-';
-		}
-
-		// revert the string
-		std::reverse(sResult.begin(), sResult.end());
 	}
 
-	return sResult;
+	if (bZeroPad && ((Buffer.end() - it) & 1) == 1)
+	{
+		*--it = '0';
+	}
+
+	if (bIsNeg)
+	{
+		*--it = '-';
+	}
+
+	return String(&*it, static_cast<typename String::size_type>(Buffer.end() - it));
 
 } // kUnsignedToString
 

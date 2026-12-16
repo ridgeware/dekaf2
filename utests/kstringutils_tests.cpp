@@ -2829,6 +2829,125 @@ TEST_CASE("KStringUtils") {
 		CHECK ( s == "" );
 	}
 
+	SECTION("ASCII case of all byte values")
+	{
+		// every byte value several times, in a string longer than one block
+		// of a vectorized loop, with all values next to each other
+		KString sAll;
+
+		for (int iRound = 0; iRound < 3; ++iRound)
+		{
+			for (int iByte = 0; iByte < 256; ++iByte)
+			{
+				sAll += static_cast<char>(iByte);
+			}
+		}
+
+		KString sLower = sAll;
+		KString sUpper = sAll;
+
+		for (auto& ch : sLower)
+		{
+			if (ch >= 'A' && ch <= 'Z')
+			{
+				ch = static_cast<char>(ch + ('a' - 'A'));
+			}
+		}
+
+		for (auto& ch : sUpper)
+		{
+			if (ch >= 'a' && ch <= 'z')
+			{
+				ch = static_cast<char>(ch - ('a' - 'A'));
+			}
+		}
+
+		CHECK ( kToLowerASCII(sAll) == sLower );
+		CHECK ( kToUpperASCII(sAll) == sUpper );
+
+		KString s = sAll;
+		kMakeLowerASCII(s);
+		CHECK ( s == sLower );
+
+		s = sAll;
+		kMakeUpperASCII(s);
+		CHECK ( s == sUpper );
+
+		// into another buffer
+		KString sOut(sAll.size(), 'x');
+		kMakeLowerASCII(sAll.begin(), sAll.end(), sOut.begin());
+		CHECK ( sOut == sLower );
+
+		sOut.assign(sAll.size(), 'x');
+		kMakeUpperASCII(sAll.begin(), sAll.end(), sOut.begin());
+		CHECK ( sOut == sUpper );
+	}
+
+	SECTION("case of ASCII strings of all lengths")
+	{
+		KStringView sMixed { "aZ09 @[`{~Qq-Mm_Xx.Kk/Bb:Yy!" };
+
+		KString sInput;
+		KString sLower;
+		KString sUpper;
+
+		// from the empty string up to more than four blocks of 32 bytes
+		for (std::size_t iSize = 0; iSize <= 150; ++iSize)
+		{
+			INFO ( iSize );
+
+			CHECK ( kToLower(sInput)      == sLower );
+			CHECK ( kToUpper(sInput)      == sUpper );
+			CHECK ( kToLowerASCII(sInput) == sLower );
+			CHECK ( kToUpperASCII(sInput) == sUpper );
+
+			KString s = sInput;
+			kMakeLower(s);
+			CHECK ( s == sLower );
+
+			s = sInput;
+			kMakeUpper(s);
+			CHECK ( s == sUpper );
+
+			auto ch = sMixed[iSize % sMixed.size()];
+			sInput += ch;
+			sLower += KASCII::kToLower(ch);
+			sUpper += KASCII::kToUpper(ch);
+		}
+	}
+
+	SECTION("case of a long string with one non ASCII character")
+	{
+		// the character sits at each position of a string of several blocks
+		for (std::size_t iPos = 0; iPos <= 70; ++iPos)
+		{
+			KString sInput(iPos, 'A');
+			sInput += "Ä";
+			sInput.append(70 - iPos, 'b');
+
+			KString sLower(iPos, 'a');
+			sLower += "ä";
+			sLower.append(70 - iPos, 'b');
+
+			KString sUpper(iPos, 'A');
+			sUpper += "Ä";
+			sUpper.append(70 - iPos, 'B');
+
+			INFO ( iPos );
+
+			CHECK ( kToLower(sInput) == sLower );
+			CHECK ( kToUpper(sInput) == sUpper );
+
+			// the ASCII functions leave the character as it is
+			KString sLowerASCII(iPos, 'a');
+			sLowerASCII += "Ä";
+			sLowerASCII.append(70 - iPos, 'b');
+
+			CHECK ( kToLowerASCII(sInput) == sLowerASCII );
+			CHECK ( kToUpperASCII(sInput) == sUpper      );
+		}
+	}
+
 	SECTION("kLeft")
 	{
 		KString s = "Hello World";

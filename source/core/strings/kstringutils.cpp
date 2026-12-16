@@ -870,18 +870,46 @@ void kTransform(const char* it, const char* ie, char* out, char(*transformer)(ch
 	}
 }
 
+namespace {
+
+//----------------------------------------------------------------------
+// Copies a block and changes the case of the 26 ASCII letters that start
+// at chFirst, which is 'A' or 'a'. The block is copied first, so that the
+// loop reads and writes through one pointer, and the compiler turns it
+// into vector code without a check for overlapping blocks. The loop runs
+// over an index, as MSVC does not vectorize it over a pointer.
+void ChangeCaseASCII(const char* it, const char* ie, char* out, char chFirst)
+//----------------------------------------------------------------------
+{
+	auto iSize = static_cast<std::size_t>(ie - it);
+
+	if (it != out)
+	{
+		std::memmove(out, it, iSize);
+	}
+
+	for (std::size_t i = 0; i < iSize; ++i)
+	{
+		auto ch = static_cast<unsigned char>(out[i]);
+		out[i]  = static_cast<char>(ch ^ ((static_cast<unsigned char>(ch - chFirst) < 26) ? 0x20 : 0));
+	}
+
+} // ChangeCaseASCII
+
+} // end of anonymous namespace
+
 //----------------------------------------------------------------------
 void kMakeUpperASCII(const char* it, const char* ie, char* out)
 //----------------------------------------------------------------------
 {
-	kTransform(it, ie, out, &KASCII::kToUpper);
+	ChangeCaseASCII(it, ie, out, 'a');
 }
 
 //----------------------------------------------------------------------
 void kMakeLowerASCII(const char* it, const char* ie, char* out)
 //----------------------------------------------------------------------
 {
-	kTransform(it, ie, out, &KASCII::kToLower);
+	ChangeCaseASCII(it, ie, out, 'A');
 }
 
 namespace {
@@ -1019,14 +1047,9 @@ KString kToLower(KStringView sInput)
 KString kToUpperASCII(KStringView sInput)
 //----------------------------------------------------------------------
 {
-	KString sTransformed;
-	sTransformed.resize(sInput.size());
+	KString sTransformed(sInput);
 
-	auto it  = sInput.begin();
-	auto ie  = sInput.end();
-	auto out = sTransformed.begin();
-
-	kMakeUpperASCII(it, ie, out);
+	kMakeUpperASCII(sTransformed);
 
 	return sTransformed;
 }
@@ -1035,14 +1058,9 @@ KString kToUpperASCII(KStringView sInput)
 KString kToLowerASCII(KStringView sInput)
 //----------------------------------------------------------------------
 {
-	KString sTransformed;
-	sTransformed.resize(sInput.size());
+	KString sTransformed(sInput);
 
-	auto it  = sInput.begin();
-	auto ie  = sInput.end();
-	auto out = sTransformed.begin();
-
-	kMakeLowerASCII(it, ie, out);
+	kMakeLowerASCII(sTransformed);
 
 	return sTransformed;
 }

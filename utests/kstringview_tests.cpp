@@ -1097,6 +1097,78 @@ TEST_CASE("KStringView") {
 		}
 	}
 
+	SECTION("Trimming of white space runs")
+	{
+		KStringView sSpaces  { " \t\r\n\f\v" };
+		KStringView sContent { "ab \t c" };
+
+		// runs from none up to more than two blocks of a vector search
+		for (std::size_t iRun = 0; iRun <= 40; ++iRun)
+		{
+			KString sRun;
+
+			for (std::size_t i = 0; i < iRun; ++i)
+			{
+				sRun += sSpaces[(i + iRun) % sSpaces.size()];
+			}
+
+			INFO ( iRun );
+
+			KString sBoth  = sRun + sContent + sRun;
+			KString sLeft  = sRun + sContent;
+			KString sRight = sContent + sRun;
+
+			KStringView sv = sBoth;
+			CHECK ( sv.Trim()      == sContent );
+			sv = sLeft;
+			CHECK ( sv.Trim()      == sContent );
+			sv = sRight;
+			CHECK ( sv.Trim()      == sContent );
+			sv = sBoth;
+			CHECK ( sv.TrimLeft()  == sRight   );
+			sv = sBoth;
+			CHECK ( sv.TrimRight() == sLeft    );
+
+			// nothing but white space: the same empty view as with the set of
+			// these characters
+			KStringView svSet = sRun;
+			sv = sRun;
+			CHECK ( sv.Trim()      == ""       );
+			CHECK ( static_cast<const void*>(sv.data()) == svSet.Trim(sSpaces).data() );
+			svSet = sRun;
+			sv = sRun;
+			CHECK ( sv.TrimLeft()  == ""       );
+			CHECK ( static_cast<const void*>(sv.data()) == svSet.TrimLeft(sSpaces).data() );
+			svSet = sRun;
+			sv = sRun;
+			CHECK ( sv.TrimRight() == ""       );
+			CHECK ( static_cast<const void*>(sv.data()) == svSet.TrimRight(sSpaces).data() );
+		}
+	}
+
+	SECTION("Trimming removes the six ASCII white space characters only")
+	{
+		for (int iByte = 0; iByte < 256; ++iByte)
+		{
+			auto ch = static_cast<char>(iByte);
+			bool bIsSpace = iByte == ' ' || (iByte >= '\t' && iByte <= '\r');
+
+			KString sInput;
+			sInput += ch;
+			sInput += 'x';
+			sInput += ch;
+
+			INFO ( iByte );
+
+			KStringView sv = sInput;
+			CHECK ( sv.Trim().size()      == (bIsSpace ? 1 : 3) );
+			sv = sInput;
+			CHECK ( sv.TrimLeft().size()  == (bIsSpace ? 2 : 3) );
+			sv = sInput;
+			CHECK ( sv.TrimRight().size() == (bIsSpace ? 2 : 3) );
+		}
+	}
+
 	SECTION("Left")
 	{
 		struct parms_t

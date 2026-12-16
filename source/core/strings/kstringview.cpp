@@ -569,7 +569,8 @@ std::vector<KStringView> KStringView::MatchRegexGroups(const KStringView sRegEx,
 KStringView& KStringView::TrimLeft()
 //----------------------------------------------------------------------
 {
-	return TrimLeft(detail::kASCIISpacesSet);
+	unchecked_remove_prefix(detail::kLeadingSpaces(*this));
+	return *this;
 }
 
 //----------------------------------------------------------------------
@@ -592,7 +593,19 @@ KStringView& KStringView::TrimLeft(const KFindSetOfChars& TrimSet)
 KStringView& KStringView::TrimRight()
 //----------------------------------------------------------------------
 {
-	return TrimRight(detail::kASCIISpacesSet);
+	auto iSpaces = detail::kTrailingSpaces(*this);
+
+	if (iSpaces == size())
+	{
+		// nothing remains
+		clear();
+	}
+	else
+	{
+		unchecked_remove_suffix(iSpaces);
+	}
+
+	return *this;
 }
 
 //----------------------------------------------------------------------
@@ -615,7 +628,9 @@ KStringView& KStringView::TrimRight(const KFindSetOfChars& TrimSet)
 KStringView& KStringView::Trim()
 //----------------------------------------------------------------------
 {
-	return Trim(detail::kASCIISpacesSet);
+	TrimRight();
+	unchecked_remove_prefix(detail::kLeadingSpaces(*this));
+	return *this;
 }
 
 //----------------------------------------------------------------------

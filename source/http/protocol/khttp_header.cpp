@@ -944,7 +944,7 @@ KString KHTTPTrustedRemoteEndpoint::GetConcatenatedHeaders(
 		// removing the spaces here is not a security check,
 		// it only helps to avoid tripping on empty headers.
 		// we will check for empty comma sequences below
-		sHeader.Trim(detail::kASCIISpacesSet);
+		sHeader.Trim();
 
 		if (!sHeader.empty())
 		{

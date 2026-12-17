@@ -367,6 +367,58 @@ void Escape(Output& Out, KStringView sIn, const MandatorySet& Set)
 
 } // Escape
 
+/// what Encode() does with a character
+enum class Action : uint8_t
+{
+	Keep,   ///< stays as it is
+	Entity, ///< is replaced by its named entity
+	Hex     ///< is replaced by a numerical entity
+};
+
+//-----------------------------------------------------------------------------
+/// returns what Encode() does with a codepoint
+Action GetAction(uint32_t ch)
+//-----------------------------------------------------------------------------
+{
+	auto Property = KCodePoint(ch).GetProperty();
+
+	if (Property.IsAlNum() || Property.IsSpace())
+	{
+		return Action::Keep;
+	}
+
+	if (Property.IsPunct())
+	{
+		return (ch < 128 && s_Any.contains(static_cast<char>(ch))) ? Action::Entity : Action::Keep;
+	}
+
+	return Action::Hex;
+
+} // GetAction
+
+using ASCIIActions = std::array<Action, 128>;
+
+//-----------------------------------------------------------------------------
+/// returns the actions for the ASCII characters, to get them with one lookup
+const ASCIIActions& GetASCIIActions()
+//-----------------------------------------------------------------------------
+{
+	static const ASCIIActions s_Actions = []
+	{
+		ASCIIActions Actions;
+
+		for (uint32_t ch = 0; ch < Actions.size(); ++ch)
+		{
+			Actions[ch] = GetAction(ch);
+		}
+
+		return Actions;
+	}();
+
+	return s_Actions;
+
+} // GetASCIIActions
+
 } // end of anonymous namespace
 
 //-----------------------------------------------------------------------------
@@ -438,25 +490,46 @@ KString KHTMLEntity::Encode(KStringView sIn)
 {
 	KString sRet;
 
-	kutf::ForEach(sIn, [&sRet](uint32_t ch)
-	{
-		auto Property = KCodePoint(ch).GetProperty();
+	BufferedOutput<KStringRef> Buffered(sRet.str());
 
-		if (Property.IsAlNum() || Property.IsSpace())
+	const auto& ASCII = GetASCIIActions();
+
+	auto it = sIn.begin();
+	auto ie = sIn.end();
+	// the start of the text that stays as it is, and gets copied in one piece
+	std::size_t iStart = 0;
+
+	while (it != ie)
+	{
+		auto iChar = static_cast<std::size_t>(it - sIn.begin());
+		auto ch    = kutf::CodepointFromUTF8(it, ie);
+
+		// a sequence that is not UTF8 stays as it is
+		auto action = (ch < ASCII.size())             ? ASCII[ch]
+		            : (ch == kutf::INVALID_CODEPOINT) ? Action::Keep
+		            :                                   GetAction(ch);
+
+		if (action == Action::Keep)
 		{
-			kutf::ToUTF(ch, sRet);
+			continue;
 		}
-		else if (Property.IsPunct())
+
+		Buffered.Add(sIn.substr(iStart, iChar - iStart));
+		iStart = static_cast<std::size_t>(it - sIn.begin());
+
+		if (action == Action::Entity)
 		{
-			ToMandatoryEntity(ch, sRet);
+			Buffered.Add(MandatoryEntity(static_cast<char>(ch)));
 		}
 		else
 		{
-			ToHex(ch, sRet);
+			Buffered.Flush();
+			ToHex(ch, sRet.str());
 		}
+	}
 
-		return true;
-	});
+	Buffered.Add(sIn.substr(iStart));
+	Buffered.Flush();
 
 	return sRet;
 

@@ -156,6 +156,43 @@ TEST_CASE("KHTMLEntities")
 		CheckMandatory("Grüße aus Köln & <東京>, \"Zürich\" und 'Łódź'");
 	}
 
+	SECTION("Encode with characters that have no printable form")
+	{
+		CHECK ( KHTMLEntity::Encode("a\x01" "b\x7f" "c")              == "a&#x01;b&#x7f;c" );
+		CHECK ( KHTMLEntity::Encode("Grüße aus Köln & <東京>, 1 + 1 = 2") == "Grüße aus Köln &amp; &lt;東京&gt;, 1 + 1 = 2" );
+	}
+
+	SECTION("Encode with long text")
+	{
+		KString sIn;
+		KString sExpected;
+
+		for (std::size_t iCount = 0; iCount < 200; ++iCount)
+		{
+			sIn       += "Ein Satz mit Ümlauten & <Zeichen>, ";
+			sExpected += "Ein Satz mit Ümlauten &amp; &lt;Zeichen&gt;, ";
+
+			if (iCount % 10 == 0)
+			{
+				sIn       += '\x02';
+				sExpected += "&#x02;";
+			}
+
+			if (iCount % 30 == 0)
+			{
+				sIn.append(400, 'x');
+				sExpected.append(400, 'x');
+			}
+		}
+
+		CHECK ( KHTMLEntity::Encode(sIn) == sExpected );
+	}
+
+	SECTION("Encode keeps text with invalid UTF8")
+	{
+		CHECK ( KHTMLEntity::Encode("a\xff<b>\xc3<c\xe4\xb8&d") == "a\xff&lt;b&gt;\xc3&lt;c\xe4\xb8&amp;d" );
+	}
+
 	SECTION("Decode")
 	{
 		KString sIn = "This &lt;i&gt;is&lt;/i&gt;&#32;a&#x20;test&trade;!&DoubleLeftArrow;&exponentiale;&expectation;";

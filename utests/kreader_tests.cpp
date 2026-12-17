@@ -7,9 +7,12 @@
 #include <dekaf2/core/strings/kutf.h>
 #include <dekaf2/core/strings/kstringutils.h>
 #include <dekaf2/io/streams/kinstringstream.h>
+#include <dekaf2/io/streams/kstreambuf.h>
 #include <dekaf2/io/compression/kcompression.h>
 #include <dekaf2/io/readwrite/kread.h>
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <sstream>
 #include <vector>
 #include <sys/types.h>
@@ -1161,5 +1164,146 @@ TEST_CASE("a seek that fails leaves the read position")
 
 		CHECK ( kSetReadPosition(Stream.istream(), 8000) );
 		CHECK ( NextOffset(Stream) == 8000 );
+	}
+}
+
+namespace {
+
+// a source in memory that hands out at most iChunk characters per call and counts the calls
+struct ChunkSource
+{
+	KStringView sData;
+	std::size_t iChunk;
+	std::size_t iCalls;
+};
+
+std::streamsize ChunkReader(void* pBuffer, std::streamsize iCount, void* pSource)
+{
+	auto& Source = *static_cast<ChunkSource*>(pSource);
+	auto  iRead  = std::min({ static_cast<std::size_t>(iCount), Source.sData.size(), Source.iChunk });
+
+	std::memcpy(pBuffer, Source.sData.data(), iRead);
+	Source.sData.remove_prefix(iRead);
+	++Source.iCalls;
+
+	return static_cast<std::streamsize>(iRead);
+}
+
+// a stream buffer without a get area: every character is a virtual call
+class UnbufferedStreamBuf : public std::streambuf
+{
+public:
+
+	UnbufferedStreamBuf(KStringView sData)
+	: m_sData(sData)
+	{
+	}
+
+protected:
+
+	virtual int_type underflow() override
+	{
+		return m_sData.empty() ? traits_type::eof() : traits_type::to_int_type(m_sData.front());
+	}
+
+	virtual int_type uflow() override
+	{
+		if (m_sData.empty())
+		{
+			return traits_type::eof();
+		}
+
+		auto ch = m_sData.front();
+		m_sData.remove_prefix(1);
+
+		return traits_type::to_int_type(ch);
+	}
+
+private:
+
+	KStringView m_sData;
+};
+
+// The lines kReadLine() has to return for sData without trimming: each line ends with its
+// delimiter, and a line longer than iMaxRead comes in parts of iMaxRead characters.
+std::vector<KString> ExpectedLines(KStringView sData, std::size_t iMaxRead, char chDelimiter)
+{
+	std::vector<KString> Lines;
+
+	while (!sData.empty())
+	{
+		auto sPart = sData.substr(0, iMaxRead);
+		auto iPos  = sPart.find(chDelimiter);
+
+		if (iPos != KStringView::npos)
+		{
+			sPart = sPart.substr(0, iPos + 1);
+		}
+
+		Lines.push_back(sPart);
+		sData.remove_prefix(sPart.size());
+	}
+
+	return Lines;
+}
+
+// reads Stream to its end with kReadLine()
+std::vector<KString> ReadLines(std::istream& Stream, std::size_t iMaxRead, char chDelimiter)
+{
+	std::vector<KString> Lines;
+	KString sLine;
+
+	while (kReadLine(Stream, sLine, "", "", chDelimiter, iMaxRead))
+	{
+		Lines.push_back(sLine);
+	}
+
+	return Lines;
+}
+
+} // end of anonymous namespace
+
+TEST_CASE("kReadLine from stream buffers")
+{
+	SECTION("other delimiters and all byte values")
+	{
+		// all byte values, and each of them as the delimiter
+		KString sBytes;
+
+		for (int i = 0; i < 3; ++i)
+		{
+			for (int ch = 0; ch < 256; ++ch)
+			{
+				sBytes += static_cast<char>(ch);
+			}
+		}
+
+		for (int ch : { 0, 1, 10, 124, 127, 128, 200, 255 })
+		{
+			auto chDelimiter = static_cast<char>(ch);
+			INFO ( ch );
+
+			auto Expected = ExpectedLines(sBytes, npos, chDelimiter);
+
+			{
+				KInStringStreamBuf Buf(sBytes);
+				std::istream Stream(&Buf);
+				CHECK ( ReadLines(Stream, npos, chDelimiter) == Expected );
+			}
+
+			{
+				UnbufferedStreamBuf Buf(sBytes);
+				std::istream Stream(&Buf);
+				CHECK ( ReadLines(Stream, npos, chDelimiter) == Expected );
+			}
+
+			for (std::size_t iChunk : { 1, 7, 256 })
+			{
+				ChunkSource Source { sBytes, iChunk, 0 };
+				KInStreamBuf Buf(&ChunkReader, &Source);
+				std::istream Stream(&Buf);
+				CHECK ( ReadLines(Stream, 100000, chDelimiter) == Expected );
+			}
+		}
 	}
 }

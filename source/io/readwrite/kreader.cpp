@@ -504,7 +504,7 @@ bool myLocalGetline(std::istream&       Stream,
 			return false;
 		}
 
-		if (DEKAF2_UNLIKELY(ch == delimiter))
+		if (DEKAF2_UNLIKELY(std::istream::traits_type::to_char_type(ch) == delimiter))
 		{
 			return true;
 		}

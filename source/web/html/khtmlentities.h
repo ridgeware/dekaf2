@@ -58,6 +58,16 @@ class DEKAF2_PUBLIC KHTMLEntity
 
 public:
 
+	/// The place that escaped text is written to, which selects the characters that
+	/// have to be replaced there
+	enum class Context : uint8_t
+	{
+		Any,          ///< replaces <>&"', which fits for all places
+		Content,      ///< replaces <>&, for the text content of an element
+		DoubleQuoted, ///< replaces <>&", for an attribute value in double quotes
+		SingleQuoted  ///< replaces <>&', for an attribute value in single quotes
+	};
+
 	/// Returns the numerical entity for the input character
 	static void ToHex(uint32_t ch, KStringRef& sOut);
 
@@ -69,13 +79,16 @@ public:
 	static void ToMandatoryEntity(uint32_t ch, KStringRef& sOut);
 
 	/// Escapes utf8 input with mandatory HTML entities (<>'"&) and appends to sAppendTo
-	static void AppendMandatory(KStringRef& sAppendTo, KStringView sIn);
+	/// @param context the place the text is written to, per default any (which escapes <>'"&)
+	static void AppendMandatory(KStringRef& sAppendTo, KStringView sIn, Context context = Context::Any);
 
 	/// Escapes utf8 input with mandatory HTML entities (<>'"&)
-	static KString EncodeMandatory(KStringView sIn);
+	/// @param context the place the text is written to, per default any (which escapes <>'"&)
+	static KString EncodeMandatory(KStringView sIn, Context context = Context::Any);
 
 	/// Escapes utf8 input with mandatory HTML entities (<>'"&)
-	static void EncodeMandatory(std::ostream& Out, KStringView sIn);
+	/// @param context the place the text is written to, per default any (which escapes <>'"&)
+	static void EncodeMandatory(std::ostream& Out, KStringView sIn, Context context = Context::Any);
 
 	/// Converts utf8 input into HTML entities for non-alnum/space/punct characters
 	static KString Encode(KStringView sIn);

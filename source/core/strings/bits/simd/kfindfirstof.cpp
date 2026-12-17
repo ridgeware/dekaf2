@@ -770,6 +770,11 @@ std::size_t kFindLastOf(KStringView haystack, KStringView needles)
 	{
 		auto p = prevAlignedPointer(EndAsCharPtr(haystack));
 
+		if (p < haystack.data())
+		{
+			return reverseScanHaystackBlock<false>(haystack, needles, 0);
+		}
+
 		for (;;)
 		{
 			ret = reverseScanHaystackBlock<true>(haystack, needles, p - haystack.data());

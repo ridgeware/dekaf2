@@ -101,4 +101,50 @@ TEST_CASE("KFindSetOfChars") {
 		CHECK( pos == 6 );
 	}
 
+	SECTION("searches stay inside the haystack")
+	{
+		KStringView sAll = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+		for (std::size_t iSetSize : { 1, 2, 5, 16, 17, 24, 40 })
+		{
+			KStringView     sSet = sAll.substr(0, iSetSize);
+			KFindSetOfChars Set(sSet);
+
+			for (std::size_t iSize = 0; iSize <= 70; ++iSize)
+			{
+				// the offset moves the haystack over all positions inside a block of 16 bytes
+				for (std::size_t iOffset = 0; iOffset < 16; ++iOffset)
+				{
+					std::size_t iBefore = 48 + iOffset;
+					std::size_t iBehind = 48;
+
+					// characters of the set around a haystack that has none of them
+					KString sAround;
+					// characters that are not in the set around a haystack of set characters
+					KString sInside;
+
+					for (std::size_t i = 0; i < iBefore + iSize + iBehind; ++i)
+					{
+						// the character directly before and the one directly behind the haystack are
+						// of its kind: a match directly before it would have the position -1, which is npos
+						bool bLikeHaystack = (i + 1 >= iBefore && i <= iBefore + iSize);
+						char chSet         = sSet[i % sSet.size()];
+
+						sAround += bLikeHaystack ? '-'   : chSet;
+						sInside += bLikeHaystack ? chSet : '-';
+					}
+
+					KStringView sNoMatch (sAround.data() + iBefore, iSize);
+					KStringView sAllMatch(sInside.data() + iBefore, iSize);
+
+					INFO  ( "set size " << iSetSize << ", haystack size " << iSize << ", offset " << iOffset );
+					CHECK ( Set.find_first_in    (sNoMatch ) == KStringView::npos );
+					CHECK ( Set.find_last_in     (sNoMatch ) == KStringView::npos );
+					CHECK ( Set.find_first_not_in(sAllMatch) == KStringView::npos );
+					CHECK ( Set.find_last_not_in (sAllMatch) == KStringView::npos );
+				}
+			}
+		}
+	}
+
 }

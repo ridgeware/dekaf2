@@ -38,6 +38,7 @@ if (NOT DEKAF2_HAVE_INCLUDED_SETUP)
 		set (IS_WINDOWS "@IS_WINDOWS@")
 		set (IS_LINUX "@IS_LINUX@")
 		set (DEKAF2_HAS_SQLITE3 "@DEKAF2_HAS_SQLITE3@")
+		set (DEKAF2_HAS_SSE42 "@DEKAF2_HAS_SSE42@")
 		set (DEKAF2_BUILD_TYPE "@CMAKE_BUILD_TYPE@")
 		set (DEKAF2_OUTPUT_TARGET "@DEKAF2_OUTPUT_TARGET@")
 		set (DEKAF2_DUAL_TARGET "@DEKAF2_DUAL_TARGET@")
@@ -310,6 +311,11 @@ if (NOT DEKAF2_HAVE_INCLUDED_SETUP)
 				endif()
 			endif()
 			add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fvisibility=hidden>)
+
+			if (DEKAF2_HAS_SSE42)
+				# the library was built with the string searches for SSE 4.2
+				add_compile_options(-msse4.2)
+			endif()
 
 		endif()
 

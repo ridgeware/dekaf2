@@ -285,6 +285,26 @@ elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "arm64" OR
 	message(STATUS "CPU_ARM: ${CPU_ARM} bit OS")
 endif()
 
+# The string searches have a variant with SSE 4.2. The choice is written to
+# kconfiguration.h: the layout of KFindSetOfChars depends on it, so the library
+# and all code that uses it have to take the same variant
+if (MSVC)
+	# MSVC has neither a switch nor a test macro for SSE 4.2
+	set (DEKAF2_HAS_SSE42 ON)
+elseif (CPU_x86)
+	if (CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 8 AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+		# gcc 6 and 7 have problems with inlining, intrinsics and the ASAN attributes
+		# in a debug build
+		message(STATUS "SSE 4.2: switched off for debug build with gcc < 8")
+	else()
+		set (DEKAF2_HAS_SSE42 ON)
+	endif()
+endif()
+
+if (DEKAF2_HAS_SSE42)
+	message(STATUS "SSE 4.2: used for string searches")
+endif()
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 	set (IS_MACOS ON)
 	# suppress ranlib "has no symbols" warning for object files that compile to empty

@@ -70,6 +70,8 @@
 #cmakedefine DEKAF2_USE_EXCEPTIONS 1
 #cmakedefine DEKAF2_USE_DEKAF2_STRINGVIEW_AS_KSTRINGVIEW 1
 #cmakedefine DEKAF2_USE_OPTIMIZED_STRING_FIND 1
+// the library was built with the string searches for SSE 4.2
+#cmakedefine DEKAF2_HAS_SSE42 1
 
 // needle-length cutoff for dekaf2::memmem() to switch from NEON to libc;
 // see CMakeLists.txt for tuning notes

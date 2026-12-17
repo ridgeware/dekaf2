@@ -65,17 +65,12 @@
 
 // =================== configure with or without SIMD =====================
 
-// MSC does not offer a test for __SSE4_2__ support in the compiler,
-// so we simply always assume it is there for MSC
+// The build of the library decides whether the searches use SSE 4.2, and
+// writes it to kconfiguration.h. Code that uses the library takes the same
+// variant, whatever instruction set its own compiler flags select: the
+// layout of KFindSetOfChars differs between the variants
 
-// GCC 6 and 7 have serious problems with inlining and intrinsics and
-// ASAN attributes, and there is no solution except upgrading the compiler
-//
-// Therefore, in debug mode with gcc < 8 we simply switch SSE off and
-// fall back to traditional code
-
-#if (defined(__SSE4_2__) || defined DEKAF2_IS_MSC) \
- && (!DEKAF2_IS_GCC || (DEKAF2_GCC_VERSION_MAJOR >= 8 || defined(NDEBUG)))
+#if DEKAF2_HAS_SSE42
 	#define DEKAF2_FIND_FIRST_OF_USE_SSE 1
 #endif
 

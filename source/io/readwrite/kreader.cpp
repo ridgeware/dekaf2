@@ -548,7 +548,9 @@ bool myLocalGetline(std::istream&       Stream,
 	}
 }
 
-#ifdef DEKAF2_IS_OSX
+// On Windows, std::getline() of the MSVC standard library takes one character per call
+// from the stream buffer.
+#if defined(DEKAF2_IS_OSX) || defined(DEKAF2_IS_WINDOWS)
 #define DEKAF2_USE_OWN_GETLINE
 #endif
 

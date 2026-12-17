@@ -61,39 +61,22 @@ namespace {
 constexpr KStringView s_PodNeedsQuoteChars { " \f\v\t\r\n\"'=<>`" };
 
 //-----------------------------------------------------------------------------
-template <typename Output>
-void PodEncodeAttrValue(Output& Out, KStringView sValue, char chQuote)
+inline void PodEncodeAttrValue(KOutStream& Out, KStringView sValue, char chQuote)
 //-----------------------------------------------------------------------------
 {
-	for (auto ch : sValue)
-	{
-		switch (ch)
-		{
-			case '"':  if (chQuote == '\'') Out += ch;  else Out += "&quot;"; break;
-			case '&':                                        Out += "&amp;";  break;
-			case '\'': if (chQuote == '"' ) Out += ch;  else Out += "&apos;"; break;
-			case '<':                                        Out += "&lt;";   break;
-			case '>':                                        Out += "&gt;";   break;
-			default:                                         Out += ch;       break;
-		}
-	}
+	// the quote character that does not delimit the value stays as it is
+	auto Context = (chQuote == '"' ) ? KHTMLEntity::Context::DoubleQuoted
+	             : (chQuote == '\'') ? KHTMLEntity::Context::SingleQuoted
+	             :                     KHTMLEntity::Context::Any;
+
+	KHTMLEntity::EncodeMandatory(Out, sValue, Context);
 }
 
 //-----------------------------------------------------------------------------
-template <typename Output>
-void PodEncodeHTMLContent(Output& Out, KStringView sContent)
+inline void PodEncodeHTMLContent(KOutStream& Out, KStringView sContent)
 //-----------------------------------------------------------------------------
 {
-	for (auto ch : sContent)
-	{
-		switch (ch)
-		{
-			case '&': Out += "&amp;"; break;
-			case '<': Out += "&lt;";  break;
-			case '>': Out += "&gt;";  break;
-			default:  Out += ch;      break;
-		}
-	}
+	KHTMLEntity::EncodeMandatory(Out, sContent, KHTMLEntity::Context::Content);
 }
 
 //-----------------------------------------------------------------------------

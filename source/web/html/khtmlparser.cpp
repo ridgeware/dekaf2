@@ -55,84 +55,17 @@ DEKAF2_NAMESPACE_BEGIN
 namespace {
 
 //-----------------------------------------------------------------------------
-template <typename Output>
-void EncodeMandatoryAttributeValue(Output& Out, KStringView sValue, char ChQuote)
+inline void EncodeMandatoryAttributeValue(KOutStream& Out, KStringView sValue, char ChQuote)
 //-----------------------------------------------------------------------------
 {
-	for (auto ch : sValue)
-	{
-		switch (ch)
-		{
-			case '"':
-				if (ChQuote == '\'')
-				{
-					Out += ch;
-				}
-				else
-				{
-					Out += "&quot;";
-				}
-				break;
+	// the quote character that does not delimit the value stays as it is
+	auto Context = (ChQuote == '"' ) ? KHTMLEntity::Context::DoubleQuoted
+	             : (ChQuote == '\'') ? KHTMLEntity::Context::SingleQuoted
+	             :                     KHTMLEntity::Context::Any;
 
-			case '&':
-				Out += "&amp;";
-				break;
-
-			case '\'':
-				if (ChQuote == '"')
-				{
-					Out += ch;
-				}
-				else
-				{
-					Out += "&apos;";
-				}
-				break;
-
-			case '<':
-				Out += "&lt;";
-				break;
-
-			case '>':
-				Out += "&gt;";
-				break;
-
-			default:
-				Out += ch;
-				break;
-		}
-	}
+	KHTMLEntity::EncodeMandatory(Out, sValue, Context);
 
 } // EncodeMandatoryAttributeValue
-
-//-----------------------------------------------------------------------------
-template <typename Output>
-void EncodeMandatoryHTMLContent(Output& Out, KStringView sContent)
-//-----------------------------------------------------------------------------
-{
-	for (auto ch : sContent)
-	{
-		switch (ch)
-		{
-			case '&':
-				Out += "&amp;";
-				break;
-
-			case '<':
-				Out += "&lt;";
-				break;
-
-			case '>':
-				Out += "&gt;";
-				break;
-
-			default:
-				Out += ch;
-				break;
-		}
-	}
-
-} // EncodeMandatoryHTMLContent
 
 } // end of anonymous namespace
 
@@ -444,7 +377,7 @@ void KHTMLText::Serialize(KOutStream& OutStream) const
 	}
 	else
 	{
-		EncodeMandatoryHTMLContent(OutStream, Text());
+		KHTMLEntity::EncodeMandatory(OutStream, Text(), KHTMLEntity::Context::Content);
 	}
 }
 
@@ -458,7 +391,7 @@ void KHTMLText::Serialize(KStringRef& sOut) const
 	}
 	else
 	{
-		EncodeMandatoryHTMLContent(sOut, Text());
+		KHTMLEntity::AppendMandatory(sOut, Text(), KHTMLEntity::Context::Content);
 	}
 }
 

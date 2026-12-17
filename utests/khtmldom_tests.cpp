@@ -915,3 +915,37 @@ TEST_CASE("KHTML source-slicing edge cases")
 		CHECK_FALSE ( AddressInBuffer(text.Name(), sSource) );
 	}
 }
+
+TEST_CASE("KHTML serialization escapes text and attribute values")
+{
+	KStringView sIn = "a<b>&\"'c";
+
+	KHTML doc;
+	auto par = doc.Root().AddElement("p");
+	par.SetAttribute("title", sIn);
+	par.AddText(sIn);
+
+	// in the attribute value the double quote is replaced, in the text it is not
+	auto sHTML = doc.Serialize();
+	INFO ( sHTML );
+	CHECK ( sHTML.contains("title=\"a&lt;b&gt;&amp;&quot;'c\"") );
+	CHECK ( sHTML.contains("a&lt;b&gt;&amp;\"'c") );
+
+	// text that is longer than one block of output
+	KString sLong;
+	KString sExpected;
+
+	for (std::size_t iCount = 0; iCount < 100; ++iCount)
+	{
+		sLong     += "some text & <more> of it, ";
+		sExpected += "some text &amp; &lt;more&gt; of it, ";
+	}
+
+	KHTML doc2;
+	doc2.Root().AddElement("div").AddText(sLong);
+	CHECK ( doc2.Serialize().contains(sExpected) );
+
+	KHTML doc3;
+	doc3.Root().AddElement("div").SetAttribute("title", sLong);
+	CHECK ( doc3.Serialize().contains(kFormat("title=\"{}\"", sExpected)) );
+}

@@ -2,6 +2,7 @@
 
 #include <dekaf2/web/html/khtmlparser.h>
 #include <dekaf2/io/streams/kstringstream.h>
+#include <dekaf2/io/streams/koutstringstream.h>
 #include <vector>
 
 using namespace dekaf2;
@@ -313,5 +314,72 @@ TEST_CASE("KHTMLParser")
 		bool bOK = HTML.Parse("<html><body>test<br/ name='value'></body></html>");
 		CHECK ( bOK == true );
 		CHECK ( HTML.GetInvalid() == "<br/ name='value'>" );
+	}
+
+	SECTION("serialization escapes text")
+	{
+		KStringView sIn = "a<b>&\"'c";
+
+		KHTMLText Text(sIn);
+		KString sOut;
+		Text.Serialize(sOut);
+		CHECK ( sOut == "a&lt;b&gt;&amp;\"'c" );
+
+		KString sStreamed;
+		{
+			KOutStringStream oss(sStreamed);
+			Text.Serialize(oss);
+		}
+		CHECK ( sStreamed == sOut );
+
+		// text that is marked as entity encoded stays as it is
+		KHTMLText Encoded("a &lt; b", true);
+		sOut.clear();
+		Encoded.Serialize(sOut);
+		CHECK ( sOut == "a &lt; b" );
+
+		// text that is longer than one block of output
+		KString sLong;
+		KString sExpected;
+
+		for (std::size_t iCount = 0; iCount < 100; ++iCount)
+		{
+			sLong     += "some text & <more> of it, ";
+			sExpected += "some text &amp; &lt;more&gt; of it, ";
+		}
+
+		KHTMLText Long(sLong);
+		sOut.clear();
+		Long.Serialize(sOut);
+		CHECK ( sOut == sExpected );
+
+		sStreamed.clear();
+		{
+			KOutStringStream oss(sStreamed);
+			Long.Serialize(oss);
+		}
+		CHECK ( sStreamed == sExpected );
+	}
+
+	SECTION("serialization escapes attribute values")
+	{
+		KStringView sIn = "a<b>&\"'c";
+		KString sOut;
+
+		// the quote character that does not delimit the value stays as it is
+		KHTMLAttribute DoubleQuoted("title", sIn, '"');
+		DoubleQuoted.Serialize(sOut);
+		CHECK ( sOut == "title=\"a&lt;b&gt;&amp;&quot;'c\"" );
+
+		KHTMLAttribute SingleQuoted("title", sIn, '\'');
+		sOut.clear();
+		SingleQuoted.Serialize(sOut);
+		CHECK ( sOut == "title='a&lt;b&gt;&amp;\"&apos;c'" );
+
+		// a value that is marked as entity encoded stays as it is
+		KHTMLAttribute Encoded("title", "a &lt; b", '"', true);
+		sOut.clear();
+		Encoded.Serialize(sOut);
+		CHECK ( sOut == "title=\"a &lt; b\"" );
 	}
 }

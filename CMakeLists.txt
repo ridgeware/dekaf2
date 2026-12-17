@@ -2763,6 +2763,16 @@ if (DEKAF2_BUILD_STATIC_DEKAF2)
 	target_compile_definitions (dekaf2 ${DEKAF2_COMPILE_DEFINITIONS})
 endif()
 
+if (DEKAF2_HAS_SSE42 AND NOT MSVC)
+	# code that links dekaf2 is compiled for the instruction set of the library
+	if (DEKAF2_BUILD_SHARED_DEKAF2)
+		target_compile_options (dekaf2-shared INTERFACE -msse4.2)
+	endif()
+	if (DEKAF2_BUILD_STATIC_DEKAF2)
+		target_compile_options (dekaf2 INTERFACE -msse4.2)
+	endif()
+endif()
+
 set(KSQL2_INCLUDE_DIRECTORIES
 	PRIVATE
 		$<BUILD_INTERFACE:${MYSQL_INCLUDE_DIRS}>

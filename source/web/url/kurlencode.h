@@ -51,6 +51,9 @@
 #include <dekaf2/core/types/ktemplate.h>
 #include <dekaf2/io/readwrite/kwriter.h>
 #include <cinttypes>
+#include <algorithm>
+#include <array>
+#include <iterator>
 #include <dekaf2/core/types/kctype.h>
 #include <dekaf2/net/address/kipaddress.h>
 
@@ -127,6 +130,75 @@ namespace detail {
 DEKAF2_PUBLIC int kx2c (int c1, int c2);
 //-----------------------------------------------------------------------------
 
+//-----------------------------------------------------------------------------
+/// decodes the next character of a percent-encoded string
+/// @param current the position in the string, gets moved behind the decoded character
+/// @param end the end of the string
+/// @param bPlusAsSpace if true, a + sign will be translated as space
+/// @return the decoded character
+template<class Iterator>
+typename std::iterator_traits<Iterator>::value_type kUrlDecodeNext (Iterator& current, Iterator end, bool bPlusAsSpace)
+//-----------------------------------------------------------------------------
+{
+	using value_type = typename std::iterator_traits<Iterator>::value_type;
+
+	if (*current == '+')
+	{
+		++current;
+		return bPlusAsSpace ? value_type(' ') : value_type('+');
+	}
+	else if (*current == '%'
+		&& end - current > 2
+		&& KASCII::kIsXDigit(*(current + 1))
+		&& KASCII::kIsXDigit(*(current + 2)))
+	{
+		auto iValue = kx2c(*(current + 1), *(current + 2));
+		current    += 3;
+		return static_cast<value_type>(iValue);
+	}
+	else
+	{
+		return *current++;
+	}
+
+} // kUrlDecodeNext
+
+//-----------------------------------------------------------------------------
+/// percent-encodes one character
+/// @param ch the character
+/// @param it the output iterator that the encoded form is written to, one to three characters
+/// @param excludeTable pointer on a table with characters that are not to be encoded
+/// @param bSpaceAsPlus if true, a space will be translated as + sign
+/// @return the output iterator behind the encoded form
+template<class OutputIterator>
+OutputIterator kUrlEncodeChar (unsigned char ch, OutputIterator it, const bool excludeTable[256], bool bSpaceAsPlus)
+//-----------------------------------------------------------------------------
+{
+	static constexpr char sxDigit[] = "0123456789ABCDEF";
+
+	// Do not encode either alnum or encoding excluded characters.
+	if (excludeTable[ch])
+	{
+		*it++ = ch;
+	}
+	else if (ch == ' ' && bSpaceAsPlus)
+	{
+		// it is only in the query part of a URL that
+		// spaces _may_ be represented as +, but they do not
+		// have to..
+		*it++ = '+';
+	}
+	else
+	{
+		*it++ = '%';
+		*it++ = sxDigit[(ch >> 4) & 0x0f];
+		*it++ = sxDigit[(ch     ) & 0x0f];
+	}
+
+	return it;
+
+} // kUrlEncodeChar
+
 } // detail until here
 
 //-----------------------------------------------------------------------------
@@ -200,9 +272,33 @@ void kUrlDecode (const StringView& sSource, String& sTarget, bool bPlusAsSpace =
 			return;
 		}
 	}
+	else if (sSource.size() < 5)
+	{
+		// A few characters, as in many keys and values of a query, are appended
+		// one by one: that takes less time than the append of a block.
+		auto current = sSource.begin();
+		auto end     = sSource.end();
+
+		while (current < end)
+		{
+			sTarget += detail::kUrlDecodeNext(current, end, bPlusAsSpace);
+		}
+
+		return;
+	}
 	// ------------------------------------------------------------------------
 
-	detail::kReserve(sTarget, sTarget.size() + sSource.size());
+	// The decoded characters are written into a buffer, and the buffer gets
+	// appended to the target. The decoded form is never longer than the encoded
+	// one, so one round takes as many characters as the buffer has room for.
+	std::array<typename String::value_type, 256> Buffer;
+
+	if (sSource.size() > Buffer.size())
+	{
+		// a source that fits into one round gets appended at once, and needs
+		// no reservation
+		detail::kReserve(sTarget, sTarget.size() + sSource.size());
+	}
 	// copy the clean prefix (if any) in one shot, then fall through to the
 	// character-by-character loop for the remaining bytes
 	if (iSpecial > 0)
@@ -214,24 +310,16 @@ void kUrlDecode (const StringView& sSource, String& sTarget, bool bPlusAsSpace =
 
 	while (current < end)
 	{
-		if (*current == '+')
+		auto it       = Buffer.begin();
+		auto roundend = current + std::min(static_cast<std::size_t>(end - current), Buffer.size());
+
+		while (current < roundend)
 		{
-			sTarget    += bPlusAsSpace ? ' ' : *current;
-			++current;
+			// an escape may reach behind the end of the round, the next round starts after it
+			*it++ = detail::kUrlDecodeNext(current, end, bPlusAsSpace);
 		}
-		else if (*current == '%'
-			&& end - current > 2
-			&& KASCII::kIsXDigit(*(current + 1))
-			&& KASCII::kIsXDigit(*(current + 2)))
-		{
-			auto iValue = detail::kx2c(*(current + 1), *(current + 2));
-			sTarget    += static_cast<typename String::value_type>(iValue);
-			current    += 3;
-		}
-		else
-		{
-			sTarget    += *current++;
-		}
+
+		sTarget.append(Buffer.begin(), it);
 	}
 
 } // kUrlDecode copy
@@ -262,32 +350,45 @@ DEKAF2_PUBLIC
 void kUrlEncode (const StringView& sSource, String& sTarget, const bool excludeTable[256], bool bSpaceAsPlus = false)
 //-----------------------------------------------------------------------------
 {
-	static constexpr char sxDigit[] = "0123456789ABCDEF";
-
 	size_t iSize = sSource.size();
-	// Pre-allocate to prevent potential multiple re-allocations.
-	detail::kReserve(sTarget, sTarget.size () + sSource.size ());
-	for (size_t iIndex = 0; iIndex < iSize; ++iIndex)
+
+	if (iSize < 5)
 	{
-		auto ch = static_cast<unsigned char>(sSource[iIndex]);
-		// Do not encode either alnum or encoding excluded characters.
-		if (excludeTable[ch])
+		// A few characters, as in many keys and values of a query, are appended
+		// one by one: that takes less time than the append of a block.
+		auto it = std::back_inserter(sTarget);
+
+		for (auto ch : sSource)
 		{
-			sTarget += ch;
+			it = detail::kUrlEncodeChar(static_cast<unsigned char>(ch), it, excludeTable, bSpaceAsPlus);
 		}
-		else if (ch == ' ' && bSpaceAsPlus)
+
+		return;
+	}
+
+	// The encoded characters are written into a buffer, and the buffer gets
+	// appended to the target. One round takes as many characters as fit into
+	// the buffer when each of them gets encoded.
+	std::array<typename String::value_type, 384> Buffer;
+
+	if (iSize > Buffer.size() / 3)
+	{
+		// Pre-allocate to prevent potential multiple re-allocations. A source
+		// that fits into one round gets appended at once, and needs none.
+		detail::kReserve(sTarget, sTarget.size () + sSource.size ());
+	}
+
+	for (size_t iIndex = 0; iIndex < iSize;)
+	{
+		auto it        = Buffer.begin();
+		auto iRoundEnd = iIndex + std::min(iSize - iIndex, Buffer.size() / 3);
+
+		for (; iIndex < iRoundEnd; ++iIndex)
 		{
-			// it is only in the query part of a URL that
-			// spaces _may_ be represented as +, but they do not
-			// have to..
-			sTarget += '+';
+			it = detail::kUrlEncodeChar(static_cast<unsigned char>(sSource[iIndex]), it, excludeTable, bSpaceAsPlus);
 		}
-		else
-		{
-			sTarget += '%';
-			sTarget += sxDigit[(ch >> 4) & 0x0f];
-			sTarget += sxDigit[(ch     ) & 0x0f];
-		}
+
+		sTarget.append(Buffer.begin(), it);
 	}
 }
 

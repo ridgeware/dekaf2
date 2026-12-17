@@ -1,6 +1,7 @@
 #include "catch.hpp"
 
 #include <dekaf2/crypto/encoding/kencode.h>
+#include <dekaf2/web/url/kurlencode.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <vector>
 
@@ -206,6 +207,129 @@ TEST_CASE("KEncoding") {
 			CHECK ( sEncoded == "test%20here");
 			KDecode::URLInPlace(sEncoded, URIPart::Path);
 			CHECK ( sEncoded == "test here");
+		}
+
+		SECTION("URL with sources of any length")
+		{
+			for (std::size_t iSize : { 0, 1, 2, 3, 4, 5, 6, 7, 8, 127, 128, 129, 255, 256, 257, 383, 384, 385, 600 })
+			{
+				INFO ( iSize );
+
+				KString sPlain;
+				KString sBlanks;
+				KString sPlus;
+				KString sPercent20;
+				KString sMixed;
+				KString sMixedQuery;
+				KString sMixedPath;
+
+				sPlain    .append(iSize, 'a');
+				sBlanks   .append(iSize, ' ');
+				sPlus     .append(iSize, '+');
+
+				for (std::size_t iCount = 0; iCount < iSize; ++iCount)
+				{
+					sPercent20  += "%20";
+					sMixed      += "aä %";
+					sMixedQuery += "a%C3%A4+%25";
+					sMixedPath  += "a%C3%A4%20%25";
+				}
+
+				CHECK ( KEncode::URL(sPlain,  URIPart::Query) == sPlain      );
+				CHECK ( KEncode::URL(sPlain,  URIPart::Path ) == sPlain      );
+				CHECK ( KEncode::URL(sBlanks, URIPart::Query) == sPlus       );
+				CHECK ( KEncode::URL(sBlanks, URIPart::Path ) == sPercent20  );
+				CHECK ( KEncode::URL(sMixed,  URIPart::Query) == sMixedQuery );
+				CHECK ( KEncode::URL(sMixed,  URIPart::Path ) == sMixedPath  );
+
+				CHECK ( KDecode::URL(sPlain,      URIPart::Query) == sPlain  );
+				CHECK ( KDecode::URL(sPlain,      URIPart::Path ) == sPlain  );
+				CHECK ( KDecode::URL(sPlus,       URIPart::Query) == sBlanks );
+				CHECK ( KDecode::URL(sPlus,       URIPart::Path ) == sPlus   );
+				CHECK ( KDecode::URL(sPercent20,  URIPart::Query) == sBlanks );
+				CHECK ( KDecode::URL(sPercent20,  URIPart::Path ) == sBlanks );
+				CHECK ( KDecode::URL(sMixedQuery, URIPart::Query) == sMixed  );
+				CHECK ( KDecode::URL(sMixedPath,  URIPart::Path ) == sMixed  );
+
+				// appends to the target
+				KString sTarget = "a b";
+				kUrlEncode(sMixed, sTarget, URIPart::Query);
+				CHECK ( sTarget.starts_with("a b") );
+				CHECK ( sTarget.ToView(3) == sMixedQuery );
+
+				sTarget = "%41";
+				kUrlDecode(sMixedQuery, sTarget, URIPart::Query);
+				CHECK ( sTarget.starts_with("%41") );
+				CHECK ( sTarget.ToView(3) == sMixed );
+
+				// in place
+				KString sInPlace = sMixedPath;
+				kUrlDecode(sInPlace, URIPart::Path);
+				CHECK ( sInPlace == sMixed );
+			}
+		}
+
+		SECTION("URL decoding with an escape at any position")
+		{
+			for (std::size_t iBefore : { 0, 1, 2, 3, 4, 5, 249, 250, 251, 252, 253, 254, 255, 256, 257, 507, 508, 509, 510, 511, 512, 513 })
+			{
+				INFO ( iBefore );
+
+				KString sIn = "%41";
+				sIn.append(iBefore, 'a');
+				sIn += "%42+%43";
+				sIn.append(300, 'b');
+
+				KString sQuery = "A";
+				sQuery.append(iBefore, 'a');
+				sQuery += "B C";
+				sQuery.append(300, 'b');
+
+				KString sPath = "A";
+				sPath.append(iBefore, 'a');
+				sPath += "B+C";
+				sPath.append(300, 'b');
+
+				CHECK ( KDecode::URL(sIn, URIPart::Query) == sQuery );
+				CHECK ( KDecode::URL(sIn, URIPart::Path ) == sPath  );
+
+				KString sInPlace = sIn;
+				kUrlDecode(sInPlace, URIPart::Query);
+				CHECK ( sInPlace == sQuery );
+
+				sInPlace = sIn;
+				kUrlDecode(sInPlace, URIPart::Path);
+				CHECK ( sInPlace == sPath );
+			}
+		}
+
+		SECTION("URL decoding keeps an escape that is not complete")
+		{
+			// a text without hex digits
+			KString sLong;
+			sLong.append(300, 'x');
+
+			std::vector<KString> tests = {
+				"%", "%4", "a%", "ab%4", "%zz", "%4z", "%z4", "abcdef%", "abcdef%4",
+				sLong + "%", sLong + "%4", "%" + sLong, "%4" + sLong, "%zz" + sLong
+			};
+
+			for (const auto& sIn : tests)
+			{
+				INFO ( sIn );
+
+				CHECK ( KDecode::URL(sIn, URIPart::Query) == sIn );
+				CHECK ( KDecode::URL(sIn, URIPart::Path ) == sIn );
+
+				KString sInPlace = sIn;
+				kUrlDecode(sInPlace, URIPart::Query);
+				CHECK ( sInPlace == sIn );
+			}
+
+			// a complete escape behind a percent sign gets decoded
+			CHECK ( KDecode::URL("%%41",   URIPart::Query) == "%A"  );
+			CHECK ( KDecode::URL("%4%41",  URIPart::Path ) == "%4A" );
+			CHECK ( KDecode::URL(sLong + "%%41", URIPart::Path) == sLong + "%A" );
 		}
 
 		SECTION("HTML")

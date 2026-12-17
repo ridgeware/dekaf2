@@ -49,6 +49,7 @@
 #include <dekaf2/io/streams/kstreambuf.h>
 #include <dekaf2/core/init/kcompatibility.h>
 #include <iostream>
+#include <limits>
 #include <fcntl.h>
 
 #ifdef DEKAF2_IS_WINDOWS
@@ -485,31 +486,65 @@ bool myLocalGetline(std::istream&       Stream,
 
 	for (;;)
 	{
-		if (iMaxRead-- == 0)
+		if (iMaxRead == 0)
 		{
 			return false;
 		}
 
-		auto ch = streambuf->sbumpc();
+		auto it = detail::KStreamBufGetArea::Next(*streambuf);
+		auto ie = detail::KStreamBufGetArea::End (*streambuf);
 
-		if (DEKAF2_UNLIKELY(std::istream::traits_type::eq_int_type(ch, std::istream::traits_type::eof())))
+		if (it == ie)
 		{
-			Stream.setstate(std::ios::eofbit);
+			// Nothing is buffered: read one character. That fills the buffer of a
+			// stream buffer that has one, and is all an unbuffered one can give.
+			auto ch = streambuf->sbumpc();
 
-			if (sLine.empty())
+			if (DEKAF2_UNLIKELY(std::istream::traits_type::eq_int_type(ch, std::istream::traits_type::eof())))
 			{
-				Stream.setstate(std::ios::failbit);
+				Stream.setstate(std::ios::eofbit);
+
+				if (sLine.empty())
+				{
+					Stream.setstate(std::ios::failbit);
+				}
+
+				return false;
 			}
 
-			return false;
+			--iMaxRead;
+
+			auto chRead = std::istream::traits_type::to_char_type(ch);
+
+			if (DEKAF2_UNLIKELY(chRead == delimiter))
+			{
+				return true;
+			}
+
+			sLine += chRead;
+
+			continue;
 		}
 
-		if (DEKAF2_UNLIKELY(std::istream::traits_type::to_char_type(ch) == delimiter))
+		// Search the delimiter in the buffered characters and take them at once.
+		// A stream buffer skips an int at most.
+		auto iBuffered = std::min(static_cast<std::size_t>(ie - it), iMaxRead);
+		iBuffered      = std::min(iBuffered, static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
+		KStringView sBuffered(it, iBuffered);
+		auto iFound = sBuffered.find(delimiter);
+
+		if (iFound != KStringView::npos)
 		{
+			sLine.append(sBuffered.data(), iFound);
+			detail::KStreamBufGetArea::Skip(*streambuf, static_cast<int>(iFound + 1));
+
 			return true;
 		}
 
-		sLine += ch;
+		sLine.append(sBuffered.data(), sBuffered.size());
+		detail::KStreamBufGetArea::Skip(*streambuf, static_cast<int>(sBuffered.size()));
+		iMaxRead -= sBuffered.size();
 	}
 }
 

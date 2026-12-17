@@ -1265,6 +1265,121 @@ std::vector<KString> ReadLines(std::istream& Stream, std::size_t iMaxRead, char 
 
 TEST_CASE("kReadLine from stream buffers")
 {
+	// lines of lengths around the buffer size of KInStreamBuf, empty lines, CR LF
+	KString sText;
+
+	for (std::size_t iLength : { 0, 1, 2, 0, 7, 8, 100, 254, 255, 256, 257, 300, 600 })
+	{
+		for (std::size_t i = 0; i < iLength; ++i)
+		{
+			sText += static_cast<char>('a' + (i + iLength) % 26);
+		}
+
+		sText += (iLength % 2) ? "\r\n" : "\n";
+	}
+
+	SECTION("all buffer sizes and limits")
+	{
+		// with and without a delimiter at the end
+		for (KStringView sData : { KStringView(sText), KStringView(sText).substr(0, sText.size() - 1) })
+		{
+			for (std::size_t iMaxRead : { npos, std::size_t(1), std::size_t(2), std::size_t(3), std::size_t(7), std::size_t(255), std::size_t(256), std::size_t(257), std::size_t(258), std::size_t(1000) })
+			{
+				INFO ( sData.size() );
+				INFO ( iMaxRead );
+
+				auto Expected = ExpectedLines(sData, iMaxRead, '\n');
+
+				{
+					KInStringStreamBuf Buf(sData);
+					std::istream Stream(&Buf);
+					CHECK ( ReadLines(Stream, iMaxRead, '\n') == Expected );
+					CHECK ( Stream.eof() );
+				}
+
+				{
+					std::istringstream Stream(std::string(sData.data(), sData.size()));
+					CHECK ( ReadLines(Stream, iMaxRead, '\n') == Expected );
+					CHECK ( Stream.eof() );
+				}
+
+				{
+					UnbufferedStreamBuf Buf(sData);
+					std::istream Stream(&Buf);
+					CHECK ( ReadLines(Stream, iMaxRead, '\n') == Expected );
+					CHECK ( Stream.eof() );
+				}
+
+				for (std::size_t iChunk : { 1, 2, 3, 100, 256, 4096 })
+				{
+					INFO ( iChunk );
+
+					ChunkSource Source { sData, iChunk, 0 };
+					KInStreamBuf Buf(&ChunkReader, &Source);
+					std::istream Stream(&Buf);
+					CHECK ( ReadLines(Stream, iMaxRead, '\n') == Expected );
+					CHECK ( Stream.eof() );
+				}
+			}
+		}
+	}
+
+	SECTION("trimming")
+	{
+		for (std::size_t iChunk : { 1, 2, 3, 4, 5, 100 })
+		{
+			INFO ( iChunk );
+
+			KStringView sData("one\r\ntwo\n\n  four \r\nlast");
+
+			{
+				ChunkSource Source { sData, iChunk, 0 };
+				KInStreamBuf Buf(&ChunkReader, &Source);
+				std::istream Stream(&Buf);
+				KString sLine;
+
+				// the default: only the delimiter is removed
+				for (KStringView sExpected : { "one\r", "two", "", "  four \r", "last" })
+				{
+					CHECK ( kReadLine(Stream, sLine) );
+					CHECK ( sLine == sExpected );
+				}
+
+				CHECK_FALSE ( kReadLine(Stream, sLine) );
+				CHECK ( sLine == "" );
+			}
+
+			{
+				ChunkSource Source { sData, iChunk, 0 };
+				KInStreamBuf Buf(&ChunkReader, &Source);
+				std::istream Stream(&Buf);
+				KString sLine;
+
+				// white space and line ends on the right, blanks on the left
+				for (KStringView sExpected : { "one", "two", "", "four", "last" })
+				{
+					CHECK ( kReadLine(Stream, sLine, " \r\n", " ") );
+					CHECK ( sLine == sExpected );
+				}
+
+				CHECK_FALSE ( kReadLine(Stream, sLine, " \r\n", " ") );
+			}
+
+			{
+				// a right trim without the delimiter keeps the delimiter
+				ChunkSource Source { sData, iChunk, 0 };
+				KInStreamBuf Buf(&ChunkReader, &Source);
+				std::istream Stream(&Buf);
+				KString sLine;
+
+				CHECK ( kReadLine(Stream, sLine, "\r") );
+				CHECK ( sLine == "one\r\n" );
+				CHECK ( kReadLine(Stream, sLine, "\r") );
+				CHECK ( sLine == "two\n" );
+			}
+		}
+	}
+
 	SECTION("other delimiters and all byte values")
 	{
 		// all byte values, and each of them as the delimiter
@@ -1305,5 +1420,52 @@ TEST_CASE("kReadLine from stream buffers")
 				CHECK ( ReadLines(Stream, 100000, chDelimiter) == Expected );
 			}
 		}
+	}
+
+	SECTION("the source is not asked for more than a line needs")
+	{
+		// a socket would wait in a read that is not needed
+		ChunkSource Source { "abc\ndefgh\nij", 4, 0 };
+		KInStreamBuf Buf(&ChunkReader, &Source);
+		std::istream Stream(&Buf);
+		KString sLine;
+
+		CHECK ( kReadLine(Stream, sLine) );
+		CHECK ( sLine == "abc" );
+		CHECK ( Source.iCalls == 1 );
+
+		// a limit that ends the line inside of the buffer, and at its end
+		CHECK ( kReadLine(Stream, sLine, "\n", "", '\n', 2) );
+		CHECK ( sLine == "de" );
+		CHECK ( Source.iCalls == 2 );
+
+		CHECK ( kReadLine(Stream, sLine, "\n", "", '\n', 2) );
+		CHECK ( sLine == "fg" );
+		CHECK ( Source.iCalls == 2 );
+
+		CHECK ( kReadLine(Stream, sLine, "\n", "", '\n', 0) );
+		CHECK ( sLine == "" );
+		CHECK ( Source.iCalls == 2 );
+
+		CHECK ( kReadLine(Stream, sLine) );
+		CHECK ( sLine == "h" );
+		CHECK ( Source.iCalls == 3 );
+
+		// the last line has no delimiter: it ends where the source has no more input
+		CHECK ( kReadLine(Stream, sLine) );
+		CHECK ( sLine == "ij" );
+		CHECK ( Stream.eof() );
+		CHECK ( Source.iCalls == 4 );
+
+		CHECK_FALSE ( kReadLine(Stream, sLine) );
+		CHECK ( Source.iCalls == 4 );
+	}
+
+	SECTION("a stream without a stream buffer")
+	{
+		std::istream Stream(nullptr);
+		KString sLine("x");
+		CHECK_FALSE ( kReadLine(Stream, sLine) );
+		CHECK ( sLine == "" );
 	}
 }

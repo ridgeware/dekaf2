@@ -50,6 +50,48 @@
 
 DEKAF2_NAMESPACE_BEGIN
 
+namespace detail {
+
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Reaches the get area of any std::streambuf. The accessors of the get area
+/// are protected members, but a derived class may form pointers to them, and
+/// such a pointer works on every stream buffer.
+class KStreamBufGetArea : public std::streambuf
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//-------
+public:
+//-------
+
+	//-----------------------------------------------------------------------------
+	/// returns the next of the characters that the stream buffer holds ready for reading
+	static char_type* Next(std::streambuf& StreamBuf)
+	//-----------------------------------------------------------------------------
+	{
+		return (StreamBuf.*(&KStreamBufGetArea::gptr))();
+	}
+
+	//-----------------------------------------------------------------------------
+	/// returns the end of the characters that the stream buffer holds ready for reading
+	static char_type* End(std::streambuf& StreamBuf)
+	//-----------------------------------------------------------------------------
+	{
+		return (StreamBuf.*(&KStreamBufGetArea::egptr))();
+	}
+
+	//-----------------------------------------------------------------------------
+	/// takes the next iCount characters that the stream buffer holds ready as read
+	static void Skip(std::streambuf& StreamBuf, int iCount)
+	//-----------------------------------------------------------------------------
+	{
+		(StreamBuf.*(&KStreamBufGetArea::gbump))(iCount);
+	}
+
+}; // KStreamBufGetArea
+
+} // end of namespace detail
+
 /// @addtogroup io_streams
 /// @{
 

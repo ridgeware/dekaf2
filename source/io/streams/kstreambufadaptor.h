@@ -202,6 +202,14 @@ protected:
 							 std::ios_base::openmode which = std::ios_base::in | std::ios_base::out ) override;
 	//-----------------------------------------------------------------------------
 
+	//-----------------------------------------------------------------------------
+	/// returns the stream buffer that the characters are read from
+	std::streambuf* ParentStreamBuf() const
+	//-----------------------------------------------------------------------------
+	{
+		return m_ParentStreamBuf;
+	}
+
 //-------
 private:
 //-------

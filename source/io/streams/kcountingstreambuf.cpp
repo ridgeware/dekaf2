@@ -40,6 +40,10 @@
 */
 
 #include <dekaf2/io/streams/kcountingstreambuf.h>
+#include <dekaf2/io/streams/kstreambuf.h>
+#include <algorithm>
+#include <cstddef>
+#include <limits>
 
 DEKAF2_NAMESPACE_BEGIN
 
@@ -83,5 +87,104 @@ std::streamsize KCountingInputStreamBuf::Inspect(char* sBuffer, std::streamsize 
 	m_iCount += iSize;
 	return iSize;
 }
+
+//-----------------------------------------------------------------------------
+KCountingInputStreamBuf::~KCountingInputStreamBuf()
+//-----------------------------------------------------------------------------
+{
+	CloseWindow();
+}
+
+//-----------------------------------------------------------------------------
+void KCountingInputStreamBuf::ResetCount()
+//-----------------------------------------------------------------------------
+{
+	CloseWindow();
+	m_iCount = 0;
+}
+
+//-----------------------------------------------------------------------------
+void KCountingInputStreamBuf::CloseWindow()
+//-----------------------------------------------------------------------------
+{
+	if (m_bWindow)
+	{
+		// the parent still stands at the start of the window
+		auto iRead = gptr() - eback();
+
+		detail::KStreamBufGetArea::Skip(*ParentStreamBuf(), static_cast<int>(iRead));
+		m_iCount += iRead;
+		setg(nullptr, nullptr, nullptr);
+		m_bWindow = false;
+	}
+
+} // CloseWindow
+
+//-----------------------------------------------------------------------------
+std::streambuf::int_type KCountingInputStreamBuf::underflow()
+//-----------------------------------------------------------------------------
+{
+	if (m_bNoGetArea)
+	{
+		// take one character from the parent
+		return KInStreamBufAdaptor::underflow();
+	}
+
+	CloseWindow();
+
+	// have the parent fill its get area, without taking a character from it
+	auto ch = ParentStreamBuf()->sgetc();
+
+	if (traits_type::eq_int_type(traits_type::eof(), ch))
+	{
+		return ch;
+	}
+
+	auto it = detail::KStreamBufGetArea::Next(*ParentStreamBuf());
+	auto ie = detail::KStreamBufGetArea::End (*ParentStreamBuf());
+
+	if (it == ie)
+	{
+		// the parent has no get area, and is not asked for one again
+		m_bNoGetArea = true;
+
+		return KInStreamBufAdaptor::underflow();
+	}
+
+	// Show the get area of the parent as the own one. The parent stays at its start
+	// until the window gets closed, and moves by what was read from it then. A stream
+	// buffer skips an int at most.
+	ie = it + std::min(ie - it, static_cast<std::ptrdiff_t>(std::numeric_limits<int>::max()));
+
+	setg(it, it, ie);
+	m_bWindow = true;
+
+	return ch;
+
+} // underflow
+
+//-----------------------------------------------------------------------------
+std::streamsize KCountingInputStreamBuf::xsgetn(char_type* s, std::streamsize n)
+//-----------------------------------------------------------------------------
+{
+	// the base class reads from the parent, which has to stand behind what was read
+	CloseWindow();
+
+	return KInStreamBufAdaptor::xsgetn(s, n);
+
+} // xsgetn
+
+//-----------------------------------------------------------------------------
+std::streambuf::pos_type KCountingInputStreamBuf::seekoff(off_type off,
+                                                          std::ios_base::seekdir dir,
+                                                          std::ios_base::openmode which)
+//-----------------------------------------------------------------------------
+{
+	// the parent seeks from where it stands
+	CloseWindow();
+
+	return KInStreamBufAdaptor::seekoff(off, dir, which);
+
+} // seekoff
 
 DEKAF2_NAMESPACE_END

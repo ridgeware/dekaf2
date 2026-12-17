@@ -98,11 +98,13 @@ public:
 
 	using KInStreamBufAdaptor::KInStreamBufAdaptor;
 
+	virtual ~KCountingInputStreamBuf();
+
 	/// get count of read bytes so far
-	std::streamsize Count() const { return m_iCount; }
+	std::streamsize Count() const { return m_iCount + (m_bWindow ? gptr() - eback() : 0); }
 
 	/// reset count of read bytes
-	void ResetCount() { m_iCount = 0; }
+	void ResetCount();
 
 //-------
 protected:
@@ -112,11 +114,27 @@ protected:
 
 	virtual std::streamsize Inspect(char* sBuffer, std::streamsize iSize) override;
 
+	virtual int_type underflow() override;
+
+	virtual std::streamsize xsgetn(char_type* s, std::streamsize n) override;
+
+	virtual pos_type seekoff(off_type off,
+	                         std::ios_base::seekdir dir,
+	                         std::ios_base::openmode which = std::ios_base::in | std::ios_base::out ) override;
+
 //-------
 private:
 //-------
 
+	/// moves the parent stream buffer behind the characters that were read from the window,
+	/// counts them, and closes the window
+	void CloseWindow();
+
 	std::streamsize m_iCount     { 0 };
+	// the get area is a window onto the get area of the parent stream buffer
+	bool            m_bWindow    { false };
+	// the parent stream buffer has no get area
+	bool            m_bNoGetArea { false };
 
 }; // KCountingInputStreamBuf
 

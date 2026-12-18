@@ -817,6 +817,44 @@ TEST_CASE("KJSON2")
 		CHECK ( s == "string" );
 	}
 
+	SECTION("rvalues in initializer lists")
+	{
+		KJSON2 o = { { "a", 1 }, { "b", "text" } };
+
+		// an lvalue is copied into the list
+		KJSON2 j1 = { { "key", o } };
+		CHECK ( j1.dump() == R"({"key":{"a":1,"b":"text"}})" );
+		CHECK ( o.dump()  == R"({"a":1,"b":"text"})" );
+
+		// an rvalue is moved into it
+		KJSON2 j2 = { { "key", std::move(o) } };
+		CHECK ( j2.dump() == R"({"key":{"a":1,"b":"text"}})" );
+		CHECK ( o.is_null() );
+
+		// also as the element of an array
+		KJSON2 a = { 1, 2, 3 };
+		KJSON2 j3 = { std::move(a), "x" };
+		CHECK ( j3.dump() == R"([[1,2,3],"x"])" );
+		CHECK ( a.is_null() );
+
+		// temporaries
+		KJSON2 j4 = { { "key", KJSON2({ { "n", 1 } }) }, { "list", KJSON2::array() } };
+		CHECK ( j4.dump() == R"({"key":{"n":1},"list":[]})" );
+
+		// a list that is appended to an object
+		KJSON2 p  = { { "x", 1 } };
+		KJSON2 j5 = KJSON2::object();
+		j5.push_back({ "key", std::move(p) });
+		CHECK ( j5.dump() == R"({"key":{"x":1}})" );
+		CHECK ( p.is_null() );
+
+		// and a list for the base type
+		KJSON2 q = { { "y", 2 } };
+		LJSON  j6 = { { "key", std::move(q) } };
+		CHECK ( j6.dump() == R"({"key":{"y":2}})" );
+		CHECK ( q.is_null() );
+	}
+
 	SECTION("conversion to the base type")
 	{
 		KJSON2 j = { { "key", "value" }, { "list", { 1, 2, 3 } } };

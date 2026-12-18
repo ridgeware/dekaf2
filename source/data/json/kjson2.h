@@ -939,7 +939,8 @@ public:
 	constexpr
 #endif
 	operator        value_t    () const noexcept { return type();   }
-	operator        json_ref   ()       noexcept { return ToBase(); } // embedded in initializer lists..
+	operator        json_ref   () &     noexcept { return ToBase(); } // embedded in initializer lists..
+	operator        json_ref   () &&    noexcept { return json_ref(std::move(ToBase())); } // an rvalue is moved into the list
 
 	// accessors:
 

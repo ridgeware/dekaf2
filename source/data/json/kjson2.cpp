@@ -426,7 +426,11 @@ KJSON2 KJSON2::diff(const KJSON2& left, const KJSON2& right)
 KJSON2::StringT KJSON2::dump(int iIndent, char chIndent, bool bEnsureASCII, const KJSON2::base::error_handler_t error_handler) const
 //-----------------------------------------------------------------------------
 {
+#ifdef DEKAF2
+	return kjson::Dump(ToBase(), iIndent, chIndent, bEnsureASCII, error_handler);
+#else
 	return base::dump(iIndent, chIndent, bEnsureASCII, error_handler);
+#endif
 }
 
 //-----------------------------------------------------------------------------

@@ -273,6 +273,19 @@ namespace kjson
 	DEKAF2_NODISCARD DEKAF2_PUBLIC
 	KJSON ParseOrThrow (KInStream& istream);
 
+	/// Serializes a json value into a string, with the output and the exceptions of LJSON::dump()
+	/// @param json the json input
+	/// @param iIndent the count of indent characters per level, negative for output in one line
+	/// @param chIndent the indent character
+	/// @param bEnsureASCII if true, characters above ASCII are written as escape sequences
+	/// @param ErrorHandler what to do with a string that is no UTF-8
+	DEKAF2_NODISCARD DEKAF2_PUBLIC
+	KString Dump (const LJSON& json,
+	              int   iIndent      = -1,
+	              char  chIndent     = ' ',
+	              bool  bEnsureASCII = false,
+	              LJSON::error_handler_t ErrorHandler = LJSON::error_handler_t::strict);
+
 	/// returns a string representation for the KJSON object, never throws
 	/// @param json the json input
 	DEKAF2_NODISCARD DEKAF2_PUBLIC

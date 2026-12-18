@@ -45,9 +45,13 @@
 #include <dekaf2/data/sql/krow.h>
 #include <dekaf2/core/strings/kutf.h>
 #include <dekaf2/core/types/kctype.h>
+#include <dekaf2/core/types/kbit.h>
 #include <dekaf2/core/strings/kstringutils.h>
 #include <dekaf2/io/readwrite/kreader.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #ifndef DEKAF2_WRAPPED_KJSON
 	#include <dekaf2/core/types/kscopeguard.h>
@@ -127,6 +131,495 @@ LJSON::parse_error TooDeepError()
 	                                  static_cast<const LJSON*>(nullptr));
 
 } // TooDeepError
+
+//-----------------------------------------------------------------------------
+/// Returns the position of the first character in [it, ie) that a JSON string
+/// does not hold as it is: the quote, the backslash and the control characters
+/// below 0x20, and with bNonASCII also the characters above 0x7f
+template<class Iterator>
+Iterator FindStringSpecial(Iterator it, Iterator ie, bool bNonASCII)
+//-----------------------------------------------------------------------------
+{
+	constexpr uint64_t iOnes  = 0x0101010101010101ull;
+	constexpr uint64_t iHighs = 0x8080808080808080ull;
+
+	// eight characters per step, each test sets the high bit of the bytes that match
+	while (ie - it >= 8)
+	{
+		uint64_t iBlock;
+		std::memcpy(&iBlock, &*it, sizeof(iBlock));
+		// the first character of the block is the lowest byte
+		kToLittleEndian(iBlock);
+
+		auto iQuote     = iBlock ^ (iOnes * '"');
+		auto iBackslash = iBlock ^ (iOnes * '\\');
+		// a byte below 0x20 borrows when 0x20 is subtracted, a zero byte when 1 is
+		auto iFound     = ((iBlock     - iOnes * 0x20) & ~iBlock    )
+		                | ((iQuote     - iOnes       ) & ~iQuote    )
+		                | ((iBackslash - iOnes       ) & ~iBackslash);
+
+		if (bNonASCII)
+		{
+			iFound |= iBlock;
+		}
+
+		iFound &= iHighs;
+
+		if (iFound)
+		{
+			// a borrow reaches the bytes above a match only, the lowest match is exact
+			return it + kBitCountRightZero(iFound) / 8;
+		}
+
+		it += 8;
+	}
+
+	for (; it != ie; ++it)
+	{
+		auto ch = static_cast<uint8_t>(*it);
+
+		if (ch < 0x20 || ch == '"' || ch == '\\' || (bNonASCII && ch >= 0x80))
+		{
+			break;
+		}
+	}
+
+	return it;
+
+} // FindStringSpecial
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Collects output in an array and appends it to a string in blocks. Appending
+/// each short piece on its own costs a call into the string per piece
+class KAppendBuffer
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	using Array    = std::array<char, 1024>;
+	using iterator = Array::iterator;
+
+	KAppendBuffer(KStringRef& sAppendTo)
+	: m_sAppendTo(sAppendTo)
+	{
+		// not in the initializer list: gcc reports there a use of the array,
+		// which has no initializer
+		m_it = m_Buffer.begin();
+	}
+
+	// m_it points into the own array
+	KAppendBuffer(const KAppendBuffer&) = delete;
+	KAppendBuffer& operator=(const KAppendBuffer&) = delete;
+
+	//-----------------------------------------------------------------------------
+	/// Appends the collected output to the string
+	void Flush()
+	//-----------------------------------------------------------------------------
+	{
+		m_sAppendTo.append(m_Buffer.begin(), m_it);
+		m_it = m_Buffer.begin();
+	}
+
+	//-----------------------------------------------------------------------------
+	void push_back(char ch)
+	//-----------------------------------------------------------------------------
+	{
+		if (m_it == m_Buffer.end())
+		{
+			Flush();
+		}
+
+		*m_it++ = ch;
+	}
+
+	//-----------------------------------------------------------------------------
+	template<class Iterator>
+	void append(Iterator it, Iterator ie)
+	//-----------------------------------------------------------------------------
+	{
+		auto iSize = static_cast<std::size_t>(ie - it);
+
+		if (iSize > static_cast<std::size_t>(m_Buffer.end() - m_it))
+		{
+			Flush();
+
+			if (iSize > m_Buffer.size() / 2)
+			{
+				// a long run does not pass through the array
+				m_sAppendTo.append(it, ie);
+				return;
+			}
+		}
+
+		m_it = std::copy(it, ie, m_it);
+	}
+
+	//-----------------------------------------------------------------------------
+	void append(KStringView sText)
+	//-----------------------------------------------------------------------------
+	{
+		append(sText.begin(), sText.end());
+	}
+
+	//-----------------------------------------------------------------------------
+	/// Makes room for iSize characters in the array
+	/// @return the start of the room. Advance() takes what was written to it
+	iterator Reserve(std::size_t iSize)
+	//-----------------------------------------------------------------------------
+	{
+		if (iSize > static_cast<std::size_t>(m_Buffer.end() - m_it))
+		{
+			Flush();
+		}
+
+		return m_it;
+	}
+
+	//-----------------------------------------------------------------------------
+	/// Takes the characters in front of it as output, after Reserve()
+	void Advance(iterator it)
+	//-----------------------------------------------------------------------------
+	{
+		m_it = it;
+	}
+
+//------
+private:
+//------
+
+	KStringRef& m_sAppendTo;
+	Array       m_Buffer;
+	iterator    m_it;
+
+}; // KAppendBuffer
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Serializes a json value into a string, with the output of LJSON::dump()
+/// without ensure_ascii. A string that is no UTF-8 and a binary value are left
+/// to the serializer of the json library
+class KTreeSerializer
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	/// @param sOut the string to append to
+	/// @param iIndent the count of indent characters per level, negative for output in one line
+	/// @param chIndent the indent character
+	KTreeSerializer(KStringRef& sOut, int iIndent, char chIndent)
+	: m_Out(sOut)
+	, m_iIndentStep(iIndent < 0 ? 0 : static_cast<std::size_t>(iIndent))
+	, m_chIndent(chIndent)
+	, m_bPretty(iIndent >= 0)
+	{
+	}
+
+	//-----------------------------------------------------------------------------
+	/// @return false if json has a value that is left to the json library, the
+	/// string then holds a part of the output
+	bool Serialize(const LJSON& json)
+	//-----------------------------------------------------------------------------
+	{
+		if (!Value(json, 0))
+		{
+			return false;
+		}
+
+		m_Out.Flush();
+
+		return true;
+	}
+
+//------
+private:
+//------
+
+	// the json library fills an indent above this size with spaces, whatever the indent character
+	static constexpr std::size_t MaxIndent = 512;
+
+	//-----------------------------------------------------------------------------
+	/// Starts a new line with iIndent indent characters when pretty printing
+	void NewLine(std::size_t iIndent)
+	//-----------------------------------------------------------------------------
+	{
+		if (m_bPretty)
+		{
+			m_Out.push_back('\n');
+
+			for (; iIndent > 0; --iIndent)
+			{
+				m_Out.push_back(m_chIndent);
+			}
+		}
+	}
+
+	//-----------------------------------------------------------------------------
+	void Escaped(char ch)
+	//-----------------------------------------------------------------------------
+	{
+		char chEscape;
+
+		switch (ch)
+		{
+			case '\b': chEscape = 'b';  break;
+			case '\t': chEscape = 't';  break;
+			case '\n': chEscape = 'n';  break;
+			case '\f': chEscape = 'f';  break;
+			case '\r': chEscape = 'r';  break;
+			case '"' : chEscape = '"';  break;
+			case '\\': chEscape = '\\'; break;
+			default  : chEscape = 'u';  break;
+		}
+
+		m_Out.push_back('\\');
+		m_Out.push_back(chEscape);
+
+		if (chEscape == 'u')
+		{
+			// the other control characters, in lower case hex digits
+			constexpr KStringView sHex { "0123456789abcdef" };
+			m_Out.push_back('0');
+			m_Out.push_back('0');
+			m_Out.push_back(sHex[(static_cast<uint8_t>(ch) >> 4) & 0x0f]);
+			m_Out.push_back(sHex[ static_cast<uint8_t>(ch)       & 0x0f]);
+		}
+	}
+
+	//-----------------------------------------------------------------------------
+	/// @return false if sString is no UTF-8
+	bool String(const LJSON::string_t& sString)
+	//-----------------------------------------------------------------------------
+	{
+		m_Out.push_back('"');
+
+		auto it        = sString.begin();
+		auto ie        = sString.end();
+		bool bNonASCII = true;
+
+		for (;;)
+		{
+			auto itSpecial = FindStringSpecial(it, ie, bNonASCII);
+
+			m_Out.append(it, itSpecial);
+			it = itSpecial;
+
+			if (it == ie)
+			{
+				break;
+			}
+
+			if (static_cast<uint8_t>(*it) >= 0x80)
+			{
+				// the first character above ASCII: check the rest of the string once
+				if (!kutf::Valid(it, ie))
+				{
+					return false;
+				}
+
+				bNonASCII = false;
+			}
+			else
+			{
+				Escaped(*it++);
+			}
+		}
+
+		m_Out.push_back('"');
+
+		return true;
+	}
+
+	//-----------------------------------------------------------------------------
+	void Unsigned(uint64_t iValue, bool bNegative)
+	//-----------------------------------------------------------------------------
+	{
+		// The digits are written from the end of the room towards its start, and
+		// then moved to the start. The room is larger than the 20 digits and the
+		// sign of the longest number, so the digits never start at their target
+		constexpr std::size_t iRoom = 32;
+
+		auto itOut = m_Out.Reserve(iRoom);
+		auto ie    = itOut + iRoom;
+		auto it    = DEKAF2_PREFIX detail::kWriteDecimalDigits(iValue, ie);
+
+		if (bNegative)
+		{
+			*--it = '-';
+		}
+
+		m_Out.Advance(std::copy(it, ie, itOut));
+	}
+
+	//-----------------------------------------------------------------------------
+	void Float(LJSON::number_float_t fValue)
+	//-----------------------------------------------------------------------------
+	{
+		if (!std::isfinite(fValue))
+		{
+			m_Out.append("null");
+			return;
+		}
+
+		// The conversion of the json library finds the shortest digits that read
+		// back as the same value. It writes through pointers, and the json library
+		// gives it this much room
+		constexpr std::size_t iRoom = 64;
+
+		auto it     = m_Out.Reserve(iRoom);
+		auto pStart = &*it;
+		auto pEnd   = nlohmann::detail::to_chars(pStart, pStart + iRoom, fValue);
+
+		m_Out.Advance(it + (pEnd - pStart));
+	}
+
+	//-----------------------------------------------------------------------------
+	/// Recurses once per level like the serializer of the json library
+	/// @return false if json has a value that is left to the json library
+	bool Value(const LJSON& json, std::size_t iIndent)
+	//-----------------------------------------------------------------------------
+	{
+		switch (json.type())
+		{
+			case LJSON::value_t::object:
+			{
+				const auto& Object = json.get_ref<const LJSON::object_t&>();
+
+				if (Object.empty())
+				{
+					m_Out.append("{}");
+					return true;
+				}
+
+				auto iInner = iIndent + m_iIndentStep;
+
+				if (iInner > MaxIndent)
+				{
+					return false;
+				}
+
+				bool bFirst = true;
+				m_Out.push_back('{');
+
+				for (const auto& Member : Object)
+				{
+					if (!bFirst)
+					{
+						m_Out.push_back(',');
+					}
+
+					bFirst = false;
+					NewLine(iInner);
+
+					if (!String(Member.first))
+					{
+						return false;
+					}
+
+					m_Out.push_back(':');
+
+					if (m_bPretty)
+					{
+						m_Out.push_back(' ');
+					}
+
+					if (!Value(Member.second, iInner))
+					{
+						return false;
+					}
+				}
+
+				NewLine(iIndent);
+				m_Out.push_back('}');
+				return true;
+			}
+
+			case LJSON::value_t::array:
+			{
+				const auto& Array = json.get_ref<const LJSON::array_t&>();
+
+				if (Array.empty())
+				{
+					m_Out.append("[]");
+					return true;
+				}
+
+				auto iInner = iIndent + m_iIndentStep;
+
+				if (iInner > MaxIndent)
+				{
+					return false;
+				}
+
+				bool bFirst = true;
+				m_Out.push_back('[');
+
+				for (const auto& Element : Array)
+				{
+					if (!bFirst)
+					{
+						m_Out.push_back(',');
+					}
+
+					bFirst = false;
+					NewLine(iInner);
+
+					if (!Value(Element, iInner))
+					{
+						return false;
+					}
+				}
+
+				NewLine(iIndent);
+				m_Out.push_back(']');
+				return true;
+			}
+
+			case LJSON::value_t::string:
+				return String(json.get_ref<const LJSON::string_t&>());
+
+			case LJSON::value_t::boolean:
+				m_Out.append(json.get_ref<const LJSON::boolean_t&>() ? KStringView("true") : KStringView("false"));
+				return true;
+
+			case LJSON::value_t::number_integer:
+			{
+				auto iValue = json.get_ref<const LJSON::number_integer_t&>();
+				// the negation as unsigned also holds the lowest integer
+				Unsigned(iValue < 0 ? 0 - static_cast<uint64_t>(iValue) : static_cast<uint64_t>(iValue), iValue < 0);
+				return true;
+			}
+
+			case LJSON::value_t::number_unsigned:
+				Unsigned(json.get_ref<const LJSON::number_unsigned_t&>(), false);
+				return true;
+
+			case LJSON::value_t::number_float:
+				Float(json.get_ref<const LJSON::number_float_t&>());
+				return true;
+
+			case LJSON::value_t::null:
+				m_Out.append("null");
+				return true;
+
+			case LJSON::value_t::binary:
+			case LJSON::value_t::discarded:
+				break;
+		}
+
+		return false;
+	}
+
+	KAppendBuffer m_Out;
+	std::size_t   m_iIndentStep;
+	char          m_chIndent;
+	bool          m_bPretty;
+
+}; // KTreeSerializer
 
 } // end of anonymous namespace
 
@@ -1264,6 +1757,26 @@ KString Escape (KStringView sInput)
 } // Escape
 
 //-----------------------------------------------------------------------------
+KString Dump (const LJSON& json, int iIndent, char chIndent, bool bEnsureASCII, LJSON::error_handler_t ErrorHandler)
+//-----------------------------------------------------------------------------
+{
+	if (!bEnsureASCII)
+	{
+		KString sOut;
+
+		if (KTreeSerializer(sOut, iIndent, chIndent).Serialize(json))
+		{
+			return sOut;
+		}
+	}
+
+	// the serializer of the json library escapes to ASCII, treats a string that
+	// is no UTF-8 as ErrorHandler says, and writes binary values
+	return json.dump(iIndent, chIndent, bEnsureASCII, ErrorHandler);
+
+} // Dump
+
+//-----------------------------------------------------------------------------
 KString Print (const LJSON& json) noexcept
 //-----------------------------------------------------------------------------
 {
@@ -1273,7 +1786,7 @@ KString Print (const LJSON& json) noexcept
 		{
 			case LJSON::value_t::object:
 			case LJSON::value_t::array:
-				return json.dump(-1);
+				return Dump(json);
 
 			case LJSON::value_t::string:
 				return json.get<LJSON::string_t>();
@@ -1366,7 +1879,7 @@ bool RecursiveMatchValue (const LJSON& json, KStringView sSearch)
 
 	if (json.is_primitive())
 	{
-		KString sLowerValue = json.dump();
+		KString sLowerValue = Dump(json);
 		sLowerValue.MakeLower();
 		if (sLowerValue.contains (sSearch))
 		{

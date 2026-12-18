@@ -139,12 +139,66 @@ TEST_CASE("kFormatAppend")
 		CHECK ( sOut == "prefix|" + sLong + "|123|" );
 	}
 
+	SECTION("output of any length")
+	{
+		// fields of all types follow a text of growing size
+		for (std::size_t iSize = 0; iSize < 1500; ++iSize)
+		{
+			KString sText(iSize, 'a');
+			KString sOut = "start:";
+
+			kFormatAppend(sOut, "{}", sText);
+			kFormatAppend(sOut, "|{}|{}|{:>12}|{:08.3f}|{:x}|", sText, 1234567890, "right", 3.14159, 255);
+
+			INFO  ( iSize );
+			CHECK ( sOut == "start:" + sText + "|" + sText + "|1234567890|       right|0003.142|ff|" );
+		}
+	}
+
+	SECTION("padding of any length")
+	{
+		for (std::size_t iWidth = 1; iWidth < 1500; iWidth += 7)
+		{
+			KString sFill(iWidth - 1, ' ');
+			KString sOut = "start:";
+
+			kFormatAppend(sOut, "{:>{}}|{:<{}}|", "r", iWidth, "l", iWidth);
+
+			INFO  ( iWidth );
+			CHECK ( sOut == "start:" + sFill + "r|l" + sFill + "|" );
+		}
+	}
+
+	SECTION("many appends to one string")
+	{
+		KString sOut;
+		KString sExpected;
+
+		for (std::size_t iSize = 0; iSize < 300; ++iSize)
+		{
+			KString sText(iSize * 5, 'b');
+
+			kFormatAppend(sOut, "{}={},", iSize, sText);
+
+			sExpected += KString::to_string(iSize);
+			sExpected += '=';
+			sExpected += sText;
+			sExpected += ',';
+		}
+
+		CHECK ( sOut == sExpected );
+	}
+
 	SECTION("locale")
 	{
 		std::locale Locale(std::locale::classic(), new DotGrouping);
 		KString sOut = "n=";
 		kFormatAppend(Locale, sOut, "{:L}", 1234567);
 		CHECK ( sOut == "n=1.234.567" );
+
+		KString sLong(1000, 'a');
+		kFormatAppend(Locale, sOut, "|{}|{:L}", sLong, 7654321);
+		CHECK ( sOut == "n=1.234.567|" + sLong + "|7.654.321" );
 	}
 
 	SECTION("runtime format string")
@@ -160,7 +214,8 @@ TEST_CASE("kFormatAppend")
 		// the first replacement field is written before the second one fails
 		KString sFormat = "{} {:d}";
 		KString sOut = "unchanged";
-		kFormatAppend(sOut, KRuntimeFormat(sFormat), "text", "not a number");
+		KString sLong(5000, 'a');
+		kFormatAppend(sOut, KRuntimeFormat(sFormat), sLong, "not a number");
 		CHECK ( sOut == "unchanged" );
 	}
 }

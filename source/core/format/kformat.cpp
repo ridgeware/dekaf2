@@ -42,6 +42,7 @@
 #include <dekaf2/io/readwrite/kwrite.h>
 #include <dekaf2/core/strings/kstring.h>
 #include <dekaf2/core/logging/klog.h>
+#include <array>
 #include <iterator>
 
 #ifndef DEKAF2_HAS_STD_FORMAT
@@ -125,6 +126,98 @@ bool kFlush() noexcept
 
 #if !DEKAF2_FORMAT_INLINE || !DEKAF2_HAS_FORMAT_RUNTIME
 
+#if DEKAF2_HAS_FMT_FORMAT && FMT_VERSION >= 110000 && FMT_VERSION < 130000
+	// AppendBuffer derives from the buffer base class of fmt, which is not part
+	// of the documented interface of fmt. It is used with the versions whose
+	// base class was checked, all others write through an output iterator
+	#define DEKAF2_FORMAT_HAS_APPEND_BUFFER 1
+#endif
+
+#if DEKAF2_FORMAT_HAS_APPEND_BUFFER
+
+namespace {
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+/// Output buffer of fmt that appends to a string. Pieces of the output are
+/// collected in an array and appended in one step. A piece that is larger than
+/// the array gets room in the string and is written there directly. Output
+/// through a std::back_insert_iterator resizes the string for each piece
+class AppendBuffer : public fmt::detail::buffer<char>
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+{
+
+//------
+public:
+//------
+
+	//-----------------------------------------------------------------------------
+	explicit AppendBuffer(KStringRef& sAppendTo)
+	//-----------------------------------------------------------------------------
+	: fmt::detail::buffer<char>(Grow)
+	, m_sAppendTo(sAppendTo)
+	{
+		set(m_Array.data(), m_Array.size());
+	}
+
+	//-----------------------------------------------------------------------------
+	/// Completes the string with the output that is still in the buffer
+	void Flush()
+	//-----------------------------------------------------------------------------
+	{
+		if (m_bInString)
+		{
+			// cut the room in the string to what was written
+			m_sAppendTo.resize(m_iStart + size());
+		}
+		else
+		{
+			m_sAppendTo.append(data(), size());
+		}
+
+		clear();
+	}
+
+//------
+private:
+//------
+
+	//-----------------------------------------------------------------------------
+	/// Called by fmt when the next piece of the output does not fit. iCapacity
+	/// is the size of the buffer content plus the size of the piece
+	static void Grow(fmt::detail::buffer<char>& Buffer, std::size_t iCapacity)
+	//-----------------------------------------------------------------------------
+	{
+		auto& Self   = static_cast<AppendBuffer&>(Buffer);
+		auto  iPiece = iCapacity - Self.size();
+
+		Self.Flush();
+
+		if (iPiece > Self.m_Array.size())
+		{
+			Self.m_iStart = Self.m_sAppendTo.size();
+			Self.m_sAppendTo.resize(Self.m_iStart + iPiece);
+			Self.set(&Self.m_sAppendTo[Self.m_iStart], iPiece);
+			Self.m_bInString = true;
+		}
+		else
+		{
+			Self.set(Self.m_Array.data(), Self.m_Array.size());
+			Self.m_bInString = false;
+		}
+	}
+
+	KStringRef& m_sAppendTo;
+	std::size_t m_iStart    { 0 };
+	bool        m_bInString { false };
+	// the size that fmt takes for its own buffers on the stack
+	std::array<char, fmt::inline_buffer_size> m_Array;
+
+}; // AppendBuffer
+
+} // end of anonymous namespace
+
+#endif // of DEKAF2_FORMAT_HAS_APPEND_BUFFER
+
 namespace kformat_detail {
 
 //-----------------------------------------------------------------------------
@@ -178,7 +271,11 @@ void FormatAppend(KStringRef& sAppendTo, DEKAF2_FORMAT_NAMESPACE::string_view sF
 
 	DEKAF2_TRY
 	{
-#if defined(DEKAF2_HAS_STD_FORMAT) && defined(DEKAF2_GLIBCXX_VERSION_MAJOR)
+#if DEKAF2_FORMAT_HAS_APPEND_BUFFER
+		AppendBuffer Buffer(sAppendTo);
+		fmt::vformat_to(fmt::appender(Buffer), sFormat, args);
+		Buffer.Flush();
+#elif defined(DEKAF2_HAS_STD_FORMAT) && defined(DEKAF2_GLIBCXX_VERSION_MAJOR)
 		// libstdc++ writes to a back_insert_iterator one character at a time,
 		// which is slower than formatting into a new string and appending it
 		sAppendTo += DEKAF2_FORMAT_NAMESPACE::vformat(sFormat, args);
@@ -206,7 +303,11 @@ void FormatAppend(const std::locale& locale, KStringRef& sAppendTo, DEKAF2_FORMA
 
 	DEKAF2_TRY
 	{
-#if defined(DEKAF2_HAS_STD_FORMAT) && defined(DEKAF2_GLIBCXX_VERSION_MAJOR)
+#if DEKAF2_FORMAT_HAS_APPEND_BUFFER
+		AppendBuffer Buffer(sAppendTo);
+		fmt::vformat_to(fmt::appender(Buffer), locale, sFormat, args);
+		Buffer.Flush();
+#elif defined(DEKAF2_HAS_STD_FORMAT) && defined(DEKAF2_GLIBCXX_VERSION_MAJOR)
 		// libstdc++ writes to a back_insert_iterator one character at a time,
 		// which is slower than formatting into a new string and appending it
 		sAppendTo += DEKAF2_FORMAT_NAMESPACE::vformat(locale, sFormat, args);

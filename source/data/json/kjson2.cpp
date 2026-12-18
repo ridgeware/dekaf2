@@ -1091,6 +1091,23 @@ KJSON2::reference KJSON2::Append (KJSON2 other)
 
 } // Append
 
+//-----------------------------------------------------------------------------
+KJSON2::reference KJSON2::EmplaceBack (KJSON2 other)
+//-----------------------------------------------------------------------------
+{
+	Append(std::move(other));
+
+	if (is_array())
+	{
+		// the new element
+		return back();
+	}
+
+	// two objects were merged
+	return *this;
+
+} // EmplaceBack
+
 #ifdef DEKAF2
 namespace {
 

@@ -891,6 +891,63 @@ TEST_CASE("KJSON2")
 		CHECK ( jAssigned.dump() == R"({"a":1})" );
 	}
 
+	SECTION("emplace_back")
+	{
+		KJSON2 j = KJSON2::array();
+
+		// the new element is returned
+		auto& jFirst = j.emplace_back(1);
+		CHECK ( jFirst.is_number_integer() );
+		CHECK ( jFirst.dump() == "1" );
+
+		auto& jSecond = j.emplace_back("text");
+		CHECK ( jSecond.is_string() );
+		jSecond = "changed";
+		CHECK ( j.dump() == R"([1,"changed"])" );
+
+		// a KJSON2 rvalue is moved into the array
+		KJSON2 o = { { "a", 1 } };
+		j.emplace_back(std::move(o));
+		CHECK ( o.is_null() );
+		CHECK ( j.dump() == R"([1,"changed",{"a":1}])" );
+
+		// an lvalue is copied
+		KJSON2 jKept = { { "b", 2 } };
+		j.emplace_back(jKept);
+		CHECK ( jKept.dump() == R"({"b":2})" );
+		CHECK ( j.dump()     == R"([1,"changed",{"a":1},{"b":2}])" );
+
+		// a null value becomes an array
+		KJSON2 jNull;
+		jNull.emplace_back(42);
+		CHECK ( jNull.dump() == "[42]" );
+
+		// a value that is neither null nor an array becomes the first element of a new array
+		KJSON2 jString = "string";
+		auto& jNew = jString.emplace_back(1);
+		CHECK ( jString.dump() == R"(["string",1])" );
+		CHECK ( jNew.dump()    == "1" );
+
+		// which is what push_back() makes of it
+		KJSON2 jPushed = "string";
+		jPushed.push_back(1);
+		CHECK ( jPushed.dump() == jString.dump() );
+
+		// two objects are merged, and the merged object is returned
+		KJSON2 jObject = { { "a", 1 } };
+		auto& jMerged = jObject.emplace_back(KJSON2({ { "b", 2 } }));
+		CHECK ( jObject.dump() == R"({"a":1,"b":2})" );
+		CHECK ( &jMerged == &jObject );
+
+		jPushed = { { "a", 1 } };
+		jPushed.push_back(KJSON2({ { "b", 2 } }));
+		CHECK ( jPushed.dump() == jObject.dump() );
+
+		// an object and a value that is no object give an array
+		jObject.emplace_back("text");
+		CHECK ( jObject.dump() == R"([{"a":1,"b":2},"text"])" );
+	}
+
 	SECTION("KStringView")
 	{
 		std::vector<KStringView> View { "one", "two", "three", "four", "five" };

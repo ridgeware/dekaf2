@@ -1089,8 +1089,9 @@ public:
 
 	// wrapped methods from base to return our wrapper types:
 
+	/// Construct a new element at the end of the array and return it. If current content is not an array it will be converted as with push_back(). When that merges two objects, the merged object is returned.
 	template<class... Args>
-	reference       emplace_back(Args&& ... args)                           { try { return base::emplace_back(std::forward<Args>(args)...); } catch (const exception& e) { return *this; } }
+	reference       emplace_back(Args&& ... args)                           { try { return EmplaceBack(KJSON2(std::forward<Args>(args)...)); } catch (const exception& e) { return *this; } }
 
 	template<class... Args>
 	std::pair<iterator, bool>
@@ -1255,6 +1256,9 @@ private:
 	// read an integer that is within the given limits, false if this is no such integer
 	bool GetUnsigned(uint64_t& iValue, uint64_t iMax) const noexcept;
 	bool GetSigned  (int64_t&  iValue, int64_t iMin, int64_t iMax) const noexcept;
+
+	// append other as Append() does, and return the new element, or this json if two objects were merged
+	reference EmplaceBack(KJSON2 other);
 
 	static const_reference RecurseJSONPointer(const_reference json, StringViewT sSelector, uint16_t iRecursions = 0);
 	static       reference RecurseJSONPointer(      reference json, StringViewT sSelector, uint16_t iRecursions = 0);

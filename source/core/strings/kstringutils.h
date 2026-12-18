@@ -1592,6 +1592,49 @@ First kFirstFalse(Functor func, const First& first, More&&...more)
 	return kFirstFalse<First, Functor>(func, std::forward<More>(more)...);
 }
 
+namespace detail {
+
+//-----------------------------------------------------------------------------
+/// Writes the decimal digits of i in front of it, the last digit first
+/// @return the position of the first digit
+template<class Iterator>
+DEKAF2_CONSTEXPR_14
+Iterator kWriteDecimalDigits(uint64_t i, Iterator it)
+//-----------------------------------------------------------------------------
+{
+	// the numbers from 00 to 99
+	constexpr KStringView s_sPairs
+	{
+		"00010203040506070809" "10111213141516171819" "20212223242526272829" "30313233343536373839"
+		"40414243444546474849" "50515253545556575859" "60616263646566676869" "70717273747576777879"
+		"80818283848586878889" "90919293949596979899"
+	};
+
+	// two digits per division
+	while (i >= 100)
+	{
+		auto iPair = (i % 100) * 2;
+		i /= 100;
+		*--it = s_sPairs[iPair + 1];
+		*--it = s_sPairs[iPair];
+	}
+
+	if (i >= 10)
+	{
+		*--it = s_sPairs[i * 2 + 1];
+		*--it = s_sPairs[i * 2];
+	}
+	else
+	{
+		*--it = static_cast<typename std::iterator_traits<Iterator>::value_type>('0' + i);
+	}
+
+	return it;
+
+} // kWriteDecimalDigits
+
+} // end of namespace detail
+
 //-----------------------------------------------------------------------------
 template<class String = KString>
 DEKAF2_NODISCARD DEKAF2_PUBLIC DEKAF2_CONSTEXPR_STRING
@@ -1600,13 +1643,6 @@ String kUnsignedToString(uint64_t i, uint16_t iBase = 10, bool bZeroPad = false,
 {
 	constexpr KStringView s_sLookupLower { "0123456789abcdefghijklmnopqrstuvwxyz" };
 	constexpr KStringView s_sLookupUpper { "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" };
-	// the numbers from 00 to 99
-	constexpr KStringView s_sPairs
-	{
-		"00010203040506070809" "10111213141516171819" "20212223242526272829" "30313233343536373839"
-		"40414243444546474849" "50515253545556575859" "60616263646566676869" "70717273747576777879"
-		"80818283848586878889" "90919293949596979899"
-	};
 
 	if (iBase < 2 || iBase > 36)
 	{
@@ -1620,24 +1656,7 @@ String kUnsignedToString(uint64_t i, uint16_t iBase = 10, bool bZeroPad = false,
 
 	if (iBase == 10)
 	{
-		// two digits per division
-		while (i >= 100)
-		{
-			auto iPair = (i % 100) * 2;
-			i /= 100;
-			*--it = s_sPairs[iPair + 1];
-			*--it = s_sPairs[iPair];
-		}
-
-		if (i >= 10)
-		{
-			*--it = s_sPairs[i * 2 + 1];
-			*--it = s_sPairs[i * 2];
-		}
-		else
-		{
-			*--it = static_cast<typename String::value_type>('0' + i);
-		}
+		it = detail::kWriteDecimalDigits(i, it);
 	}
 	else
 	{

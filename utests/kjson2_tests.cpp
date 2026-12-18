@@ -817,6 +817,42 @@ TEST_CASE("KJSON2")
 		CHECK ( s == "string" );
 	}
 
+	SECTION("conversion to the base type")
+	{
+		KJSON2 j = { { "key", "value" }, { "list", { 1, 2, 3 } } };
+
+		// an lvalue is copied
+		LJSON jCopy = j;
+		CHECK ( jCopy.dump() == R"({"key":"value","list":[1,2,3]})" );
+		CHECK ( j.dump()     == R"({"key":"value","list":[1,2,3]})" );
+
+		// an rvalue is moved, and arrives as the same value
+		LJSON jMoved = std::move(j);
+		CHECK ( jMoved.dump() == R"({"key":"value","list":[1,2,3]})" );
+		CHECK ( j.is_null() );
+
+		// temporaries of all kinds of values keep their type
+		LJSON jNumber = KJSON2(42);
+		CHECK ( jNumber.is_number_integer() );
+		CHECK ( jNumber.dump() == "42" );
+
+		LJSON jString = KJSON2("text");
+		CHECK ( jString.is_string() );
+		CHECK ( jString.dump() == R"("text")" );
+
+		LJSON jArray = KJSON2::array();
+		CHECK ( jArray.is_array() );
+		CHECK ( jArray.dump() == "[]" );
+
+		LJSON jNull = KJSON2();
+		CHECK ( jNull.is_null() );
+
+		// and assigned to an existing value
+		LJSON jAssigned = "old";
+		jAssigned = KJSON2({ { "a", 1 } });
+		CHECK ( jAssigned.dump() == R"({"a":1})" );
+	}
+
 	SECTION("KStringView")
 	{
 		std::vector<KStringView> View { "one", "two", "three", "four", "five" };

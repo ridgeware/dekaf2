@@ -1268,10 +1268,14 @@ private:
 
 // ADL conversion functions - these are important to assign KJSON2 in initialization lists
 // (which are assembled by the base type), as otherwise always a conversion to string would
-// be forced
+// be forced. The overload for rvalues moves the value. It also keeps a json library that has
+// a generic to_json() for rvalue containers from selecting that one for a KJSON2 rvalue, which
+// would convert it into an array of itself.
 
 inline
 void to_json  (BasicJSON& j, const KJSON2& j2) { j = j2.ToBase(); }
+inline
+void to_json  (BasicJSON& j, KJSON2&& j2)      { j = std::move(j2.ToBase()); }
 inline
 void from_json(const BasicJSON& j, KJSON2& j2) { j2.ToBase() = j; }
 
